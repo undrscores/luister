@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-luister: a small music player for the terminal (made for `undrscores/uwc` and `undrscores/oblong`), in Zig 0.17, without
+luister: a small music player, in the terminal or a window (made for `undrscores/uwc` and `undrscores/oblong`), in Zig 0.17, without
 a toolkit. Keep it simple: no daemon, no needless abstractions or dependencies. The user does not write code.
 
 ## Build and test
@@ -12,8 +12,12 @@ a toolkit. Keep it simple: no daemon, no needless abstractions or dependencies. 
 ## Code
 
 - `main.zig` the event loop; `player.zig` the state: keys and D-Bus both give their orders there; `audio.zig` miniaudio;
-  `playlist.zig` what plays in which order; `tags.zig` title and artist; `ui.zig` the screen and the keys (the colors are
-  those of oblong); `mpris.zig` D-Bus, with libdbus.
+  `playlist.zig` what plays in which order; `tags.zig` title and artist; `ui.zig` the terminal; `gui.zig` the window,
+  drawn by `canvas.zig` (the colors are those of oblong); `mpris.zig` D-Bus, with libdbus.
+- `wayland.zig` comes from kijk: what is wrong there is probably wrong here too. `Gui` must not move: Wayland keeps
+  pointers to it.
+- The window draws only when its list of shapes and texts is different, and the screen asks for a frame.
+- What goes wrong when it starts is also said in the window (`fail`): from a menu nobody sees the terminal.
 - `c.h` has the options of miniaudio. They change its structs: the C and the Zig code must both read them from there.
 - The device runs at the sample rate of the file: miniaudio is bad at changing it, PipeWire good.
 - miniaudio does not notice when PipeWire is gone, and hangs when a device is closed that was not stopped: see `lost` and

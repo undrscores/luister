@@ -1,6 +1,10 @@
 // How miniaudio is built. The C code and the Zig code both read this file, because these options change the layout of
 // miniaudio's structs: the two must agree.
 
+#ifndef MINIAUDIO_IMPLEMENTATION
+#define _GNU_SOURCE // for memfd_create
+#endif
+
 // Link to the sound libraries instead of searching for them at run time: NixOS has no standard place to find them in.
 #define MA_NO_RUNTIME_LINKING
 
@@ -17,3 +21,21 @@
 void luister_quiet_alsa(void);
 
 #include <dbus/dbus.h>
+
+#ifndef MINIAUDIO_IMPLEMENTATION // The rest is only for the window.
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
+#include "cursor-shape-v1-client-protocol.h"
+#include "fractional-scale-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
+#include "xdg-decoration-unstable-v1-client-protocol.h"
+#include "xdg-shell-client-protocol.h"
+
+#include <fontconfig/fontconfig.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#endif

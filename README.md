@@ -1,8 +1,9 @@
 # luister
 
-A small music player for the terminal (made for uwc + oblong).
+A small music player, in the terminal or in a window (made for uwc + oblong).
 
-    luister <file or folder>...
+    luister <file or folder>...             # in the terminal
+    luister --window [file or folder]...    # in a window
 
 Plays FLAC, MP3, WAV and Ogg Vorbis. A file plays, and then the others in its folder; a folder plays all that is in it,
 and in the folders in that. With more than one, it plays only those.
@@ -17,6 +18,10 @@ and in the folders in that. With more than one, it plays only those.
 | `s` | shuffle |
 | `r` | repeat: off, all, one |
 | `q`, `Esc` | quit |
+
+In the window the mouse works too: click a song to play it, click or drag in the two bars, and turn the wheel over the
+list or the volume. Without a file it opens your folder for music (that of xdg-user-dirs, or `~/Music`), and waits.
+Opened from a menu or a file manager, luister is a window.
 
 Other programs see what plays and can control it (MPRIS). For the bar of oblong, add `media` to it:
 
@@ -61,8 +66,7 @@ programs.yazi.settings = {
 };
 ```
 
-Entries in `~/.config/mimeapps.list` go over the module. Elsewhere than on NixOS, `data/luister.desktop` needs
-`xdg-terminal-exec`.
+Entries in `~/.config/mimeapps.list` go over the module.
 
 ## Licence
 
@@ -77,4 +81,6 @@ public domain.
     nix build .#checks.x86_64-linux.session -L    # a virtual NixOS machine
 
 Source: `src/main.zig` (event loop), `player.zig` (the state, and what every order does), `audio.zig` (miniaudio),
-`playlist.zig` (folders, shuffle, repeat), `tags.zig` (title and artist), `ui.zig` (screen and keys), `mpris.zig` (D-Bus).
+`playlist.zig` (folders, shuffle, repeat), `tags.zig` (title and artist), `ui.zig` (terminal: screen and keys), `gui.zig` (window: what is in it,
+mouse and keys), `canvas.zig` (drawing, and letters with fontconfig and FreeType), `wayland.zig` (from kijk),
+`mpris.zig` (D-Bus).

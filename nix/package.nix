@@ -4,9 +4,15 @@
   stdenv,
   zig,
   pkg-config,
+  wayland-scanner,
   alsa-lib,
   dbus,
+  fontconfig,
+  freetype,
   libpulseaudio,
+  libxkbcommon,
+  wayland,
+  wayland-protocols,
   commit ? null,
 }:
 let
@@ -35,12 +41,18 @@ stdenv.mkDerivation {
 
   nativeBuildInputs = [
     pkg-config
+    wayland-scanner
     zig.hook
   ];
   buildInputs = [
     alsa-lib
     dbus
+    fontconfig
+    freetype
     libpulseaudio # PipeWire answers to this
+    libxkbcommon
+    wayland
+    wayland-protocols
   ];
 
   dontSetZigDefaultFlags = true;
@@ -60,7 +72,7 @@ stdenv.mkDerivation {
   '';
 
   meta = {
-    description = "Small music player for the terminal";
+    description = "Small music player, in the terminal or a window";
     homepage = "https://github.com/undrscores/luister";
     license = lib.licenses.mit;
     mainProgram = "luister";

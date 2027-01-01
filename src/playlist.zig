@@ -160,6 +160,33 @@ fn scan(arena: Allocator, io: Io, path: []const u8, deep: bool, tracks: *std.Arr
     }.less);
 }
 
+/// The folder for music, as xdg-user-dirs has it, or else ~/Music.
+pub fn musicFolder(arena: Allocator, io: Io, env: *const std.process.Environ.Map) ![:0]const u8 {
+    const home = env.get("HOME") orelse "/";
+    const config = env.get("XDG_CONFIG_HOME") orelse try std.fs.path.join(arena, &.{ home, ".config" });
+    const path = try std.fs.path.join(arena, &.{ config, "user-dirs.dirs" });
+    const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 16)) catch "";
+    const named = musicIn(text) orelse "$HOME/Music";
+    const rest = if (std.mem.startsWith(u8, named, "$HOME")) named[5..] else return arena.dupeSentinel(u8, named, 0);
+    return std.fmt.allocPrintSentinel(arena, "{s}{s}", .{ home, rest }, 0);
+}
+
+fn musicIn(text: []const u8) ?[]const u8 {
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const start = "XDG_MUSIC_DIR=\"";
+        if (!std.mem.startsWith(u8, line, start)) continue;
+        const end = std.mem.lastIndexOfScalar(u8, line, '"').?;
+        return if (end > start.len) line[start.len..end] else null;
+    }
+    return null;
+}
+
+test "folder for music" {
+    try std.testing.expectEqualStrings("$HOME/Muziek", musicIn("# x\nXDG_MUSIC_DIR=\"$HOME/Muziek\"\n").?);
+    try std.testing.expectEqual(null, musicIn("XDG_MUSIC_DIR=\"\nXDG_VIDEOS_DIR=\"$HOME/Videos\""));
+}
+
 pub fn isAudio(name: []const u8) bool {
     const extension = std.fs.path.extension(name);
     for ([_][]const u8{ ".flac", ".mp3", ".wav", ".ogg", ".oga" }) |e| {

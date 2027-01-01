@@ -211,7 +211,7 @@ fn measure(s: []const u8, width: usize) struct { bytes: usize, width: usize } {
     return .{ .bytes = @min(i, s.len), .width = used };
 }
 
-fn time(buffer: *[24]u8, seconds: f64) []const u8 {
+pub fn time(buffer: *[24]u8, seconds: f64) []const u8 {
     const s: u64 = @trunc(std.math.clamp(seconds, 0, 1e9));
     const result = if (s >= 3600)
         std.fmt.bufPrint(buffer, "{d}:{d:0>2}:{d:0>2}", .{ s / 3600, s / 60 % 60, s % 60 })

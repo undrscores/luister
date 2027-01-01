@@ -1,5 +1,5 @@
 {
-  description = "luister: a small music player for the terminal";
+  description = "luister: a small music player";
 
   inputs.oblong.url = "github:undrscores/oblong"; # only the test uses it, and its uwc
   inputs.nixpkgs.follows = "oblong/nixpkgs";

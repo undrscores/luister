@@ -77,6 +77,9 @@ testers.runNixOSTest {
     };
 
   testScript = ''
+    import json
+    from typing import Any
+
     session = "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=wayland-1"
 
     def alice(command):
@@ -89,6 +92,36 @@ testers.runNixOSTest {
 
     def status(text):
         machine.wait_until_succeeds(alice("playerctl -p luister status") + f" | grep -x {text}", timeout=60)
+
+    def windows(app, n):
+        count = f""" | jq -e '[.windows[] | select(.app_id == "{app}")] | length == {n}'"""
+        machine.wait_until_succeeds(alice("uwc msg state") + count, timeout=60)
+
+    def uwc():
+        return json.loads(machine.succeed(alice("uwc msg state")))
+
+    # Clicks at a place in the window of luister. (The mouse of the machine is one that knows places: 0 to 32767.)
+    def click(x, y):
+        state = uwc()
+        box = next(w for w in state["windows"] if w["app_id"] == "luister")
+        screen = state["monitors"][0]
+        view = screen["viewport"]
+        to = {axis: (box[axis] + place - view[axis]) * view["zoom"] for axis, place in [("x", x), ("y", y)]}
+        events: Any = [
+            {"type": "abs", "data": {"axis": axis, "value": round(to[axis] / screen[size] * 32767)}}
+            for axis, size in [("x", "width"), ("y", "height")]
+        ]
+        assert machine.qmp_client is not None
+        machine.qmp_client.send("input-send-event", {"events": events})
+        for _ in range(30):
+            cursor = uwc()["cursor"]
+            if all(abs(cursor[axis] - to[axis]) < 3 for axis in "xy"):
+                break
+            machine.sleep(1)
+        else:
+            raise Exception(f"the mouse is not at {to}")
+        machine.send_monitor_command("mouse_button 1")
+        machine.send_monitor_command("mouse_button 0")
 
     def press(key):
         machine.sleep(1)
@@ -105,11 +138,10 @@ testers.runNixOSTest {
     machine.succeed("cp -r ${music} /home/alice/music && chown -R alice /home/alice/music")
     machine.succeed(alice("systemd-run --user --collect xdg-open \"/home/alice/music/1 one.flac\""))
 
-    # In a terminal, with sound, and the bar says what plays.
+    # In a window, with sound, and the bar says what plays.
     status("Playing")
     bar("Somebody - First Song")
-    windows = alice("uwc msg state") + """ | jq -e '[.. | objects | select(.app_id? == "foot")] | length == """
-    machine.wait_until_succeeds(windows + "1'", timeout=60)
+    windows("luister", 1)
     machine.wait_until_succeeds(alice("pactl list sink-inputs") + " | grep -q 44100Hz", timeout=60)
 
     # The bar gives orders, and so do keys.
@@ -137,9 +169,27 @@ testers.runNixOSTest {
     press("spc")
     status("Paused")
 
+    # The mouse: the button that plays, and the first song.
+    click(70, 122)
+    status("Playing")
+    click(200, 168)
+    bar("Somebody - First Song")
+    machine.screenshot("window")
     press("q")
     machine.wait_until_fails("pgrep -x luister", timeout=60)
-    machine.wait_until_succeeds(windows + "0'", timeout=60)
+    windows("luister", 0)
     machine.wait_until_fails(alice("playerctl -p luister status"), timeout=60)
+
+    # And in a terminal.
+    machine.succeed(alice("systemd-run --user --collect foot luister \"/home/alice/music/2 two.mp3\""))
+    status("Playing")
+    bar("Another - Second Song")
+    windows("foot", 1)
+    press("j")
+    bar("3 plain")
+    machine.sleep(3)
+    machine.screenshot("terminal")
+    press("q")
+    windows("foot", 0)
   '';
 }

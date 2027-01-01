@@ -3,6 +3,7 @@ const build_options = @import("build_options");
 const posix = std.posix;
 const linux = std.os.linux;
 const Audio = @import("audio.zig").Audio;
+const Gui = @import("gui.zig").Gui;
 const Mpris = @import("mpris.zig").Mpris;
 const Player = @import("player.zig").Player;
 const playlist = @import("playlist.zig");
@@ -11,9 +12,11 @@ const ui = @import("ui.zig");
 
 const usage =
     \\usage: luister FILE or FOLDER...
+    \\       luister --window [FILE or FOLDER...]
     \\
     \\A file plays, and then the others in its folder. A folder plays all that is in it. With more than one, only those.
     \\It plays .flac, .mp3, .wav and .ogg.
+    \\--window shows it in a window instead of the terminal; without a file, with your folder for music.
     \\
     \\  space        play or pause
     \\  h l  ← →     5 seconds back or forward
@@ -39,6 +42,8 @@ pub const panic = std.debug.FullPanic(struct {
 
 /// Without one (in a script, for example) it only plays, until the end.
 var terminal: ?ui.Terminal = null;
+/// With --window.
+var gui: ?*Gui = null;
 /// An eventfd: the thread of the sound and signals end the waiting with it.
 var wake: posix.fd_t = -1;
 var resized: std.atomic.Value(bool) = .init(false);
@@ -62,12 +67,24 @@ pub fn main(init: std.process.Init) !void {
         const commit = if (build_options.commit) |commit| " (" ++ commit ++ ")" else "";
         return std.Io.File.stdout().writeStreamingAll(io, "luister " ++ build_options.version ++ commit ++ "\n");
     };
-    for (args[1..]) |arg| _ = std.Io.Dir.cwd().statFile(io, arg, .{}) catch |e| switch (e) {
+    var paths = args[1..];
+    const windowed = std.mem.eql(u8, paths[0], "--window");
+    // Started without a file, it does not begin to play by itself.
+    const empty = windowed and paths.len == 1;
+    if (windowed) {
+        paths = if (empty) try arena.dupe([:0]const u8, &.{try playlist.musicFolder(arena, io, init.environ_map)}) else paths[1..];
+        const window = try arena.create(Gui);
+        window.init(gpa) catch |e| fail("luister: cannot open a window ({t})\n", .{e});
+        gui = window;
+    }
+    defer if (gui) |g| g.deinit();
+
+    for (paths) |arg| _ = std.Io.Dir.cwd().statFile(io, arg, .{}) catch |e| switch (e) {
         error.FileNotFound => fail("luister: there is no {s}\n", .{arg}),
         else => fail("luister: cannot open {s}: {t}\n", .{ arg, e }),
     };
-    const found = playlist.find(arena, io, args[1..]) catch |e| fail("luister: cannot look in there: {t}\n", .{e});
-    if (found.tracks.len == 0) fail("luister: there is no .flac, .mp3, .wav or .ogg file in {s}\n", .{args[1]});
+    const found = playlist.find(arena, io, paths) catch |e| fail("luister: cannot look in there: {t}\n", .{e});
+    if (found.tracks.len == 0) fail("luister: there is no .flac, .mp3, .wav or .ogg file in {s}\n", .{paths[0]});
 
     const event: isize = @bitCast(linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK));
     if (event < 0) fail("luister: no eventfd\n", .{});
@@ -86,7 +103,7 @@ pub fn main(init: std.process.Init) !void {
         .memory = .init(gpa),
     };
     defer player.deinit();
-    player.start(true, .playing, false);
+    player.start(true, if (empty) .paused else .playing, false);
     if (!player.loaded) fail("luister: {s}\n", .{player.message});
 
     for ([_]posix.SIG{ .WINCH, .INT, .TERM, .HUP }) |signal| {
@@ -99,7 +116,7 @@ pub fn main(init: std.process.Init) !void {
     var mpris = Mpris.init(&player);
     defer if (mpris) |*m| m.deinit();
 
-    if (try std.Io.File.stdin().isTty(io) and try std.Io.File.stdout().isTty(io)) terminal = try .init(gpa, io);
+    if (gui == null and try std.Io.File.stdin().isTty(io) and try std.Io.File.stdout().isTty(io)) terminal = try .init(gpa, io);
     defer if (terminal) |*t| t.deinit();
 
     while (true) {
@@ -112,7 +129,10 @@ pub fn main(init: std.process.Init) !void {
                 mpris = null;
             }
         }
-        if (terminal) |*t| {
+        if (gui) |g| {
+            // (An error is a desktop that is gone.)
+            g.show(view(&player, names)) catch return;
+        } else if (terminal) |*t| {
             if (resized.swap(false, .acquire)) t.forget();
             // (An error is a terminal that was closed.)
             t.show(view(&player, names)) catch return;
@@ -124,35 +144,48 @@ pub fn main(init: std.process.Init) !void {
             .{ .fd = wake, .events = posix.POLL.IN, .revents = 0 },
             .{ .fd = if (terminal != null) posix.STDIN_FILENO else -1, .events = posix.POLL.IN, .revents = 0 },
             .{ .fd = if (mpris) |*m| m.fd() else -1, .events = posix.POLL.IN, .revents = 0 },
+            .{ .fd = if (gui) |g| g.window.fd() else -1, .events = posix.POLL.IN, .revents = 0 },
         };
-        _ = try posix.poll(&fds, player.wait());
+        const timeout = if (gui) |g| g.window.prepare(player.wait()) catch return else player.wait();
+        _ = try posix.poll(&fds, timeout);
+        if (gui) |g| g.window.finish(fds[3].revents != 0) catch return;
         var count: [8]u8 = undefined;
         _ = linux.read(wake, &count, 8);
         if (killed.load(.acquire)) return;
         if (fds[1].revents != 0) {
             var buffer: [256]ui.Key = undefined;
-            for (terminal.?.keys(&buffer) orelse return) |key| {
-                player.message = "";
-                switch (key) {
-                    .toggle => player.toggle(),
-                    .back => player.back(),
-                    .forward => player.forward(),
-                    .next => player.next(.playing),
-                    .previous => player.previous(.playing),
-                    .louder => player.setVolume(@as(i32, player.volume) + 5),
-                    .softer => player.setVolume(@as(i32, player.volume) - 5),
-                    .mute => player.mute(),
-                    .shuffle => player.list.setShuffled(!player.list.shuffled),
-                    .repeat => player.list.repeat = switch (player.list.repeat) {
-                        .off => .all,
-                        .all => .one,
-                        .one => .off,
-                    },
-                    .quit => return,
-                }
-            }
+            for (terminal.?.keys(&buffer) orelse return) |key| if (press(&player, key)) return;
         }
+        if (gui) |g| while (g.next()) |order| switch (order) {
+            .key => |key| if (press(&player, key)) return,
+            .seek => |to| player.seek(to),
+            .volume => |volume| player.setVolume(volume),
+            .song => |place| player.go(place),
+        };
     }
+}
+
+/// Returns whether that was all.
+fn press(player: *Player, key: ui.Key) bool {
+    player.message = "";
+    switch (key) {
+        .toggle => player.toggle(),
+        .back => player.back(),
+        .forward => player.forward(),
+        .next => player.next(.playing),
+        .previous => player.previous(.playing),
+        .louder => player.setVolume(@as(i32, player.volume) + 5),
+        .softer => player.setVolume(@as(i32, player.volume) - 5),
+        .mute => player.mute(),
+        .shuffle => player.list.setShuffled(!player.list.shuffled),
+        .repeat => player.list.repeat = switch (player.list.repeat) {
+            .off => .all,
+            .all => .one,
+            .one => .off,
+        },
+        .quit => return true,
+    }
+    return false;
 }
 
 fn view(player: *Player, names: []const []const u8) ui.View {
@@ -177,6 +210,11 @@ fn view(player: *Player, names: []const []const u8) ui.View {
 
 fn fail(comptime format: []const u8, args: anytype) noreturn {
     std.debug.print(format, args);
+    // Started from a menu, nobody sees that.
+    if (gui) |g| {
+        var buffer: [1024]u8 = undefined;
+        g.notice(std.fmt.bufPrint(&buffer, format, args) catch "luister: it did not work") catch {};
+    }
     std.process.exit(1);
 }
 
@@ -184,4 +222,6 @@ test {
     _ = playlist;
     _ = tags;
     _ = ui;
+    _ = @import("canvas.zig");
+    _ = @import("gui.zig");
 }

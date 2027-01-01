@@ -148,6 +148,12 @@ pub const Player = struct {
         self.stop_at = null;
     }
 
+    /// To a place in the list.
+    pub fn go(self: *Player, place: usize) void {
+        self.list.at = place;
+        self.start(true, .playing, false);
+    }
+
     pub fn next(self: *Player, status: Status) void {
         if (self.list.next()) self.start(true, status, false);
     }
