@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=luister
+GenericName=Music Player
+Comment=Small music player for the terminal
+Exec=xdg-terminal-exec luister %F
+Terminal=false
+Categories=Audio;AudioVideo;Player;
+MimeType=audio/flac;audio/x-flac;audio/mpeg;audio/wav;audio/x-wav;audio/vnd.wave;audio/ogg;audio/x-vorbis+ogg;

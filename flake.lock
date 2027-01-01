@@ -1,0 +1,69 @@
+{
+  "nodes": {
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1798465808,
+        "narHash": "sha256-R8a1KR9nCLLKNBob20JM3KihzL5r6rT0UgBOqxfIKhw=",
+        "rev": "c4761e97a7a1219b83355ea42658cecc5f6d9b40",
+        "type": "tarball",
+        "url": "https://releases.nixos.org/nixos/unstable/nixos-27.05pre1153835.c4761e97a7a1/nixexprs.tar.xz"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://channels.nixos.org/nixos-unstable/nixexprs.tar.xz"
+      }
+    },
+    "oblong": {
+      "inputs": {
+        "nixpkgs": [
+          "oblong",
+          "uwc",
+          "nixpkgs"
+        ],
+        "uwc": "uwc"
+      },
+      "locked": {
+        "lastModified": 1798772918,
+        "narHash": "sha256-LMJozePeF02JkmrRfiLj+Kuje4f6i4cSnBNGsKYmYcA=",
+        "owner": "undrscores",
+        "repo": "oblong",
+        "rev": "6bbdf21175ad314799a3403053f3823145b95626",
+        "type": "github"
+      },
+      "original": {
+        "owner": "undrscores",
+        "repo": "oblong",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "nixpkgs": [
+          "oblong",
+          "nixpkgs"
+        ],
+        "oblong": "oblong"
+      }
+    },
+    "uwc": {
+      "inputs": {
+        "nixpkgs": "nixpkgs"
+      },
+      "locked": {
+        "lastModified": 1798769283,
+        "narHash": "sha256-/wiPqZotO1nDegEKkGQ8xcCAaTHvUIZnoAWOWHWHDrw=",
+        "owner": "undrscores",
+        "repo": "uwc",
+        "rev": "d9ee4b46f413b81cc49098b352a9eb9dcf9fb829",
+        "type": "github"
+      },
+      "original": {
+        "owner": "undrscores",
+        "repo": "uwc",
+        "type": "github"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}
