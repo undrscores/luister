@@ -16,6 +16,10 @@ let
     song "2 two.mp3" 550 "Second Song" Another
     song "10 ten.ogg" 660 "Third Song" Somebody
     song "3 plain.wav" 770 "" ""
+    mkdir $out/more
+    song "more/four.opus" 880 "Fourth Song" Opera
+    song "more/five.m4a" 990 "Fifth Song" Apple
+    ffmpeg -v error -f lavfi -i color=c=red:s=300x300 -frames:v 1 $out/more/cover.png
   '';
 in
 testers.runNixOSTest {
@@ -133,7 +137,7 @@ testers.runNixOSTest {
     machine.wait_until_succeeds(alice("pactl info"), timeout=120)
 
     # It is what opens music.
-    for kind in ["audio/flac", "audio/mpeg", "audio/x-wav", "audio/ogg"]:
+    for kind in ["audio/flac", "audio/mpeg", "audio/x-wav", "audio/ogg", "audio/mp4", "audio/x-opus+ogg"]:
         machine.succeed(alice(f"xdg-mime query default {kind}") + " | grep -x luister.desktop")
     machine.succeed("cp -r ${music} /home/alice/music && chown -R alice /home/alice/music")
     machine.succeed(alice("systemd-run --user --collect xdg-open \"/home/alice/music/1 one.flac\""))
@@ -175,10 +179,31 @@ testers.runNixOSTest {
     click(200, 168)
     bar("Somebody - First Song")
     machine.screenshot("window")
+
+    # Another song opens in the same window, with its cover.
+    machine.succeed(alice("systemd-run --user --collect xdg-open /home/alice/music/more/four.opus"))
+    bar("Opera - Fourth Song")
+    windows("luister", 1)
+    machine.succeed(alice("playerctl -p luister metadata mpris:artUrl") + " | grep -x file:///home/alice/music/more/cover.png")
+    press("slash")
+    for key in "fif":
+        press(key)
+    machine.sleep(1)
+    machine.screenshot("search")
+    press("ret")
+    bar("Apple - Fifth Song")
+    status("Playing")
     press("q")
     machine.wait_until_fails("pgrep -x luister", timeout=60)
     windows("luister", 0)
     machine.wait_until_fails(alice("playerctl -p luister status"), timeout=60)
+
+    # It remembers.
+    machine.succeed(alice("systemd-run --user --collect luister --window"))
+    status("Paused")
+    machine.succeed(alice("playerctl -p luister metadata title") + " | grep -x \"Fifth Song\"")
+    press("q")
+    windows("luister", 0)
 
     # And in a terminal.
     machine.succeed(alice("systemd-run --user --collect foot luister \"/home/alice/music/2 two.mp3\""))

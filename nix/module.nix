@@ -11,11 +11,15 @@ let
   cfg = config.programs.luister;
   types = [
     "audio/flac"
+    "audio/mp4"
     "audio/mpeg"
     "audio/ogg"
+    "audio/opus"
     "audio/vnd.wave"
     "audio/wav"
     "audio/x-flac"
+    "audio/x-m4a"
+    "audio/x-opus+ogg"
     "audio/x-vorbis+ogg"
     "audio/x-wav"
   ];

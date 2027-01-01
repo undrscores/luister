@@ -11,6 +11,9 @@ const path = "/org/mpris/MediaPlayer2";
 const name = "org.mpris.MediaPlayer2.luister";
 const root_interface = "org.mpris.MediaPlayer2";
 const player_interface = "org.mpris.MediaPlayer2.Player";
+/// Who has this name has the window: see `handOver`.
+const window_name = "io.github.undrscores.luister";
+const window_path = "/io/github/undrscores/luister";
 const properties_interface = "org.freedesktop.DBus.Properties";
 
 const Iter = c.DBusMessageIter;
@@ -39,14 +42,57 @@ const Snapshot = struct {
     }
 };
 
+/// Something else has to be played, or with no paths only the window shown.
+pub const Request = struct {
+    memory: std.heap.ArenaAllocator,
+    paths: []const [:0]const u8,
+    /// Of xdg-activation: who asks may take the keyboard.
+    token: ?[:0]const u8,
+};
+
+/// Gives these to a luister that has a window already. False if there is none.
+pub fn handOver(paths: []const [:0]const u8, token: ?[]const u8) bool {
+    const bus = c.dbus_bus_get_private(c.DBUS_BUS_SESSION, null) orelse return false;
+    defer {
+        c.dbus_connection_close(bus);
+        c.dbus_connection_unref(bus);
+    }
+    c.dbus_connection_set_exit_on_disconnect(bus, 0);
+    if (c.dbus_bus_name_has_owner(bus, window_name, null) == 0) return false;
+    const message = c.dbus_message_new_method_call(window_name, window_path, window_name, "Open") orelse return false;
+    defer c.dbus_message_unref(message);
+    fill(message, paths, token orelse "") catch return false;
+    const answer = c.dbus_connection_send_with_reply_and_block(bus, message, 5000, null) orelse return false;
+    c.dbus_message_unref(answer);
+    return true;
+}
+
+fn fill(message: *c.DBusMessage, paths: []const [:0]const u8, token: []const u8) Error!void {
+    var it: Iter = undefined;
+    c.dbus_message_iter_init_append(message, &it);
+    // (As bytes: the name of a file may be no UTF-8.)
+    var all: Iter = undefined;
+    try open(&it, 'a', "ay", &all);
+    for (paths) |p| {
+        var one: Iter = undefined;
+        try open(&all, 'a', "y", &one);
+        for (p) |b| try basic(&one, 'y', b);
+        try close(&all, &one);
+    }
+    try close(&it, &all);
+    try string(&it, if (std.unicode.utf8ValidateSlice(token)) token else "");
+}
+
 pub const Mpris = struct {
     bus: *c.DBusConnection,
     told: Snapshot,
     seeks: u32,
     quit: bool = false,
+    request: ?Request = null,
+    window: bool,
 
     /// Null without a D-Bus session: it plays all the same.
-    pub fn init(player: *const Player) ?Mpris {
+    pub fn init(player: *const Player, window: bool) ?Mpris {
         const bus = c.dbus_bus_get_private(c.DBUS_BUS_SESSION, null) orelse return null;
         c.dbus_connection_set_exit_on_disconnect(bus, 0);
         const alone = c.DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER;
@@ -56,10 +102,43 @@ pub const Mpris = struct {
             const other = std.fmt.bufPrintSentinel(&buffer, name ++ ".instance{d}", .{std.os.linux.getpid()}, 0) catch unreachable;
             _ = c.dbus_bus_request_name(bus, other, c.DBUS_NAME_FLAG_DO_NOT_QUEUE, null);
         }
-        return .{ .bus = bus, .told = .of(player), .seeks = player.seeks };
+        if (window) _ = c.dbus_bus_request_name(bus, window_name, c.DBUS_NAME_FLAG_DO_NOT_QUEUE, null);
+        if (player.status == .playing) hush(bus);
+        return .{ .bus = bus, .told = .of(player), .seeks = player.seeks, .window = window };
+    }
+
+    /// Any other luister is quiet now: one plays at a time.
+    fn hush(bus: *c.DBusConnection) void {
+        const names = c.dbus_message_new_method_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames") orelse return;
+        defer c.dbus_message_unref(names);
+        const answer = c.dbus_connection_send_with_reply_and_block(bus, names, 2000, null) orelse return;
+        defer c.dbus_message_unref(answer);
+        var it: Iter = undefined;
+        if (c.dbus_message_iter_init(answer, &it) == 0 or c.dbus_message_iter_get_arg_type(&it) != 'a') return;
+        var all: Iter = undefined;
+        c.dbus_message_iter_recurse(&it, &all);
+        while (readString(&all)) |other| {
+            if (!std.mem.startsWith(u8, other, name)) continue;
+            // (The one that is not ours: a message to oneself comes back.)
+            const pause = c.dbus_message_new_method_call(other.ptr, path, player_interface, "Pause") orelse continue;
+            defer c.dbus_message_unref(pause);
+            const owner = c.dbus_message_new_method_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner") orelse continue;
+            defer c.dbus_message_unref(owner);
+            var args: Iter = undefined;
+            c.dbus_message_iter_init_append(owner, &args);
+            string(&args, other) catch continue;
+            const who = c.dbus_connection_send_with_reply_and_block(bus, owner, 2000, null) orelse continue;
+            defer c.dbus_message_unref(who);
+            var from: Iter = undefined;
+            _ = c.dbus_message_iter_init(who, &from);
+            if (std.mem.eql(u8, readString(&from) orelse continue, span(c.dbus_bus_get_unique_name(bus)))) continue;
+            c.dbus_message_set_no_reply(pause, 1);
+            _ = c.dbus_connection_send(bus, pause, null);
+        }
     }
 
     pub fn deinit(self: *Mpris) void {
+        if (self.request) |*q| q.memory.deinit();
         c.dbus_connection_close(self.bus);
         c.dbus_connection_unref(self.bus);
     }
@@ -144,6 +223,13 @@ pub const Mpris = struct {
             try string(&it, if (is(span(c.dbus_message_get_path(message)), path)) introspection else "<node/>");
             return answer;
         }
+        if (self.window and is(interface, window_name) and is(method, "Open")) {
+            var it: Iter = undefined;
+            if (!is(span(c.dbus_message_get_signature(message)), "aays")) return wrong(message, c.DBUS_ERROR_INVALID_ARGS);
+            _ = c.dbus_message_iter_init(message, &it);
+            try self.asked(&it);
+            return reply(message);
+        }
         if (!is(span(c.dbus_message_get_path(message)), path)) return wrong(message, c.DBUS_ERROR_UNKNOWN_OBJECT);
 
         var args: Iter = undefined;
@@ -180,15 +266,15 @@ pub const Mpris = struct {
                 switch (p) {
                     .LoopStatus => {
                         const s = readString(&to) orelse return wrong(message, c.DBUS_ERROR_INVALID_ARGS);
-                        player.list.repeat = for (std.enums.values(Repeat)) |r| {
+                        player.setRepeat(for (std.enums.values(Repeat)) |r| {
                             if (is(s, loop(r))) break r;
-                        } else return wrong(message, c.DBUS_ERROR_INVALID_ARGS);
+                        } else return wrong(message, c.DBUS_ERROR_INVALID_ARGS));
                     },
                     .Shuffle => {
                         if (kind != 'b') return wrong(message, c.DBUS_ERROR_INVALID_ARGS);
                         var on: c.dbus_bool_t = 0;
                         c.dbus_message_iter_get_basic(&to, &on);
-                        player.list.setShuffled(on != 0);
+                        player.setShuffled(on != 0);
                     },
                     .Volume => {
                         if (kind != 'd') return wrong(message, c.DBUS_ERROR_INVALID_ARGS);
@@ -239,11 +325,92 @@ pub const Mpris = struct {
             if (is(std.mem.span(id), trackId(&buffer, player)) and seconds >= 0 and
                 seconds <= player.audio.duration() orelse 0) player.seek(seconds);
         } else if (is(method, "OpenUri")) {
-            return wrong(message, c.DBUS_ERROR_NOT_SUPPORTED);
+            const uri = readString(&args) orelse return wrong(message, c.DBUS_ERROR_INVALID_ARGS);
+            var memory: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+            errdefer memory.deinit();
+            const file = try unescape(memory.allocator(), uri) orelse {
+                memory.deinit();
+                return wrong(message, c.DBUS_ERROR_NOT_SUPPORTED);
+            };
+            const paths = try memory.allocator().alloc([:0]const u8, 1);
+            paths[0] = file;
+            self.ask(.{ .memory = memory, .paths = paths, .token = null });
         } else return wrong(message, c.DBUS_ERROR_UNKNOWN_METHOD);
         return reply(message);
     }
+
+    fn ask(self: *Mpris, request: Request) void {
+        if (self.request) |*old| old.memory.deinit();
+        self.request = request;
+    }
+
+    fn asked(self: *Mpris, it: *Iter) Error!void {
+        var memory: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+        errdefer memory.deinit();
+        const arena = memory.allocator();
+        var paths: std.ArrayList([:0]const u8) = .empty;
+        var all: Iter = undefined;
+        c.dbus_message_iter_recurse(it, &all);
+        while (c.dbus_message_iter_get_arg_type(&all) == 'a') : (_ = c.dbus_message_iter_next(&all)) {
+            var one: Iter = undefined;
+            c.dbus_message_iter_recurse(&all, &one);
+            var bytes: [*]const u8 = undefined;
+            var n: c_int = 0;
+            if (c.dbus_message_iter_get_arg_type(&one) == 'y') c.dbus_message_iter_get_fixed_array(&one, @ptrCast(&bytes), &n);
+            const p = if (n > 0) bytes[0..@intCast(n)] else continue;
+            if (p[0] == '/' and std.mem.findScalar(u8, p, 0) == null) try paths.append(arena, try arena.dupeSentinel(u8, p, 0));
+        }
+        _ = c.dbus_message_iter_next(it);
+        const token = readString(it) orelse "";
+        self.ask(.{
+            .paths = paths.items,
+            .token = if (token.len > 0) try arena.dupeSentinel(u8, token, 0) else null,
+            .memory = memory,
+        });
+    }
 };
+
+/// The path of a file://, or null if it is something else.
+fn unescape(arena: std.mem.Allocator, uri: []const u8) Error!?[:0]const u8 {
+    const start = "file://";
+    if (!std.ascii.startsWithIgnoreCase(uri, start)) return null;
+    const rest = uri[std.mem.findScalarPos(u8, uri, start.len, '/') orelse return null ..];
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < rest.len) : (i += 1) {
+        if (rest[i] == '%') {
+            if (i + 2 >= rest.len) return null;
+            const b = std.fmt.parseInt(u8, rest[i + 1 ..][0..2], 16) catch return null;
+            if (b == 0) return null;
+            try out.append(arena, b);
+            i += 2;
+        } else try out.append(arena, rest[i]);
+    }
+    return try arena.dupeSentinel(u8, out.items, 0);
+}
+
+/// The other way around.
+fn escape(gpa: std.mem.Allocator, url: *std.ArrayList(u8), file: []const u8) Error!void {
+    try url.appendSlice(gpa, "file://");
+    for (file) |b| {
+        if (std.ascii.isAlphanumeric(b) or std.mem.findScalar(u8, "/-_.~", b) != null) {
+            try url.append(gpa, b);
+        } else try url.print(gpa, "%{X:0>2}", .{b});
+    }
+}
+
+test "file://" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var url: std.ArrayList(u8) = .empty;
+    try escape(a, &url, "/a b/é%.mp3");
+    try std.testing.expectEqualStrings("file:///a%20b/%C3%A9%25.mp3", url.items);
+    try std.testing.expectEqualStrings("/a b/é%.mp3", (try unescape(a, url.items)).?);
+    for ([_][]const u8{ "http://x/a.mp3", "file:///a%0", "file:///a%00b", "file:///%zz", "file://" }) |bad| {
+        try std.testing.expectEqual(null, try unescape(a, bad));
+    }
+}
 
 /// Their names are those of MPRIS.
 const Property = enum {
@@ -302,9 +469,13 @@ fn value(it: *Iter, player: *Player, p: Property) Error!void {
         }),
         .LoopStatus => try string(&v, loop(player.list.repeat)),
         .SupportedUriSchemes, .SupportedMimeTypes => {
-            var none: Iter = undefined;
-            try open(&v, 'a', "s", &none);
-            try close(&v, &none);
+            const all: []const []const u8 = if (p == .SupportedUriSchemes) &.{"file"} else &.{
+                "audio/flac", "audio/mpeg", "audio/ogg", "audio/wav", "audio/mp4", "audio/opus",
+            };
+            var list: Iter = undefined;
+            try open(&v, 'a', "s", &list);
+            for (all) |one| try string(&list, one);
+            try close(&v, &list);
         },
         .Rate, .MinimumRate, .MaximumRate => try basic(&v, 'd', @as(f64, 1)),
         .Volume => try basic(&v, 'd', @as(f64, @floatFromInt(if (player.muted) 0 else player.volume)) / 100),
@@ -333,13 +504,13 @@ fn metadata(v: *Iter, player: *Player) Error!void {
     var url: std.ArrayList(u8) = .empty;
     const gpa = std.heap.c_allocator;
     defer url.deinit(gpa);
-    try url.appendSlice(gpa, "file://");
-    for (player.list.current().path) |b| {
-        if (std.ascii.isAlphanumeric(b) or std.mem.findScalar(u8, "/-_.~", b) != null) {
-            try url.append(gpa, b);
-        } else try url.print(gpa, "%{X:0>2}", .{b});
-    }
+    try escape(gpa, &url, player.list.current().path);
     try fact(&all, "xesam:url", "s", url.items);
+    if (player.cover.path.len > 0) {
+        url.clearRetainingCapacity();
+        try escape(gpa, &url, player.cover.path);
+        try fact(&all, "mpris:artUrl", "s", url.items);
+    }
     try close(v, &all);
 }
 
@@ -403,7 +574,7 @@ fn string(it: *Iter, s: []const u8) Error!void {
     try basic(it, 's', @as([*:0]const u8, copy.ptr));
 }
 
-fn readString(it: *Iter) ?[]const u8 {
+fn readString(it: *Iter) ?[:0]const u8 {
     if (c.dbus_message_iter_get_arg_type(it) != 's') return null;
     var s: [*:0]const u8 = undefined;
     c.dbus_message_iter_get_basic(it, @ptrCast(&s));

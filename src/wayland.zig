@@ -37,6 +37,7 @@ pub const Window = struct {
     viewporter: ?*c.wp_viewporter = null,
     fractional_manager: ?*c.wp_fractional_scale_manager_v1 = null,
     cursor_shape_manager: ?*c.wp_cursor_shape_manager_v1 = null,
+    activation: ?*c.xdg_activation_v1 = null,
     decoration_manager: ?*c.zxdg_decoration_manager_v1 = null,
 
     surface: *c.wl_surface = undefined,
@@ -122,6 +123,11 @@ pub const Window = struct {
 
     pub fn setTitle(self: *Window, title: [*:0]const u8) void {
         c.xdg_toplevel_set_title(self.toplevel, title);
+    }
+
+    /// Asks for the keyboard. `token` says who wants that.
+    pub fn activate(self: *Window, token: [*:0]const u8) void {
+        if (self.activation) |a| c.xdg_activation_v1_activate(a, token, self.surface);
     }
 
     pub fn scale(self: *const Window) f32 {
@@ -284,6 +290,8 @@ fn onGlobal(data: ?*anyopaque, reg: ?*c.wl_registry, name: u32, interface: [*c]c
         self.fractional_manager = bind(c.wp_fractional_scale_manager_v1, reg, name, &c.wp_fractional_scale_manager_v1_interface, 1);
     } else if (is(interface, &c.wp_cursor_shape_manager_v1_interface)) {
         self.cursor_shape_manager = bind(c.wp_cursor_shape_manager_v1, reg, name, &c.wp_cursor_shape_manager_v1_interface, 1);
+    } else if (is(interface, &c.xdg_activation_v1_interface)) {
+        self.activation = bind(c.xdg_activation_v1, reg, name, &c.xdg_activation_v1_interface, 1);
     } else if (is(interface, &c.zxdg_decoration_manager_v1_interface)) {
         self.decoration_manager = bind(c.zxdg_decoration_manager_v1, reg, name, &c.zxdg_decoration_manager_v1_interface, 1);
     }

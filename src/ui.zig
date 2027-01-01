@@ -3,7 +3,11 @@
 const std = @import("std");
 const Io = std.Io;
 const posix = std.posix;
+const Cover = @import("cover.zig").Cover;
+const Library = @import("library.zig").Library;
 const Repeat = @import("playlist.zig").Repeat;
+const Search = @import("search.zig").Search;
+const Song = @import("library.zig").Song;
 
 const black = "0;0;0"; // #000000
 const white = "212;212;212"; // #d4d4d4
@@ -26,13 +30,50 @@ pub const View = struct {
     muted: bool,
     shuffled: bool,
     repeat: Repeat,
-    /// The names in the order of playing, and which of them plays.
-    queue: []const []const u8,
+    /// The order of playing, and which of them plays.
+    library: *const Library,
     order: []const u32,
     at: usize,
+    /// While something is being searched for, the list has only what was found.
+    search: ?*const Search = null,
+    cover: Cover = .{},
+
+    pub fn rows(self: View) usize {
+        return if (self.search) |s| s.hits.items.len else self.order.len;
+    }
+
+    /// What is in a row: a place in the order of playing.
+    pub fn place(self: View, row: usize) usize {
+        return if (self.search) |s| s.hits.items[row] else row;
+    }
+
+    /// The row that has to be on the screen.
+    pub fn focus(self: View) usize {
+        return if (self.search) |s| s.at else self.at;
+    }
+
+    pub fn song(self: View, at_place: usize) Song {
+        return self.library.song(self.order[at_place]);
+    }
 };
 
-pub const Key = enum { toggle, back, forward, next, previous, louder, softer, mute, shuffle, repeat, quit };
+pub const Key = enum { toggle, back, forward, next, previous, louder, softer, mute, shuffle, repeat, search, quit };
+
+pub const Order = union(enum) {
+    key: Key,
+    /// In seconds.
+    seek: f64,
+    volume: i32,
+    /// A place in the order of playing.
+    song: usize,
+    // While searching:
+    letter: u21,
+    erase,
+    up,
+    down,
+    play,
+    cancel,
+};
 
 extern fn setlocale(category: c_int, locale: [*:0]const u8) ?[*:0]const u8;
 extern fn wcwidth(char: c_int) c_int;
@@ -43,6 +84,9 @@ pub const Terminal = struct {
     before: posix.termios,
     frame: std.ArrayList(u8) = .empty,
     shown: std.ArrayList(u8) = .empty,
+    typed: [256]u8 = undefined,
+    typed_len: usize = 0,
+    typed_at: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator, io: Io) !Terminal {
         _ = setlocale(0, "C.UTF-8"); // LC_CTYPE, for wcwidth
@@ -86,72 +130,87 @@ pub const Terminal = struct {
         self.shown.clearRetainingCapacity();
     }
 
-    /// What is typed, up to now. Null if the terminal is gone.
-    pub fn keys(_: *Terminal, buffer: *[256]Key) ?[]Key {
-        var bytes: [256]u8 = undefined;
-        var n = posix.read(posix.STDIN_FILENO, &bytes) catch return null;
-        if (n == 0) return null;
+    /// Reads what is typed, up to now. False if the terminal is gone.
+    pub fn read(self: *Terminal) bool {
+        self.typed_at = 0;
+        self.typed_len = posix.read(posix.STDIN_FILENO, &self.typed) catch 0;
+        if (self.typed_len == 0) return false;
         // Esc, or the begin of an arrow that comes in two pieces?
-        if (n == 1 and bytes[0] == 0x1b) {
+        if (self.typed_len == 1 and self.typed[0] == 0x1b) {
             var fds = [_]posix.pollfd{.{ .fd = posix.STDIN_FILENO, .events = posix.POLL.IN, .revents = 0 }};
-            if ((posix.poll(&fds, 25) catch 0) > 0) n += posix.read(posix.STDIN_FILENO, bytes[1..]) catch 0;
+            if ((posix.poll(&fds, 25) catch 0) > 0) self.typed_len += posix.read(posix.STDIN_FILENO, self.typed[1..]) catch 0;
         }
-        return parse(bytes[0..n], buffer);
+        return true;
+    }
+
+    pub fn next(self: *Terminal, searching: bool) ?Order {
+        return parse(self.typed[0..self.typed_len], &self.typed_at, searching);
     }
 };
 
-/// There are never more keys than bytes.
-fn parse(bytes: []const u8, out: []Key) []Key {
-    var n: usize = 0;
-    var i: usize = 0;
-    while (i < bytes.len) {
-        const key: ?Key = key: switch (bytes[i]) {
-            0x1b => {
-                i += 1;
-                if (i == bytes.len or bytes[i] == 0x1b) break :key .quit;
-                if (bytes[i] != '[' and bytes[i] != 'O') {
-                    i += 1; // Alt and a key
-                    break :key null;
-                }
-                i += 1;
-                const begin = i;
-                while (i < bytes.len and (bytes[i] < 0x40 or bytes[i] > 0x7e)) i += 1;
-                if (i == bytes.len) break :key null;
-                i += 1;
-                // With Ctrl, Shift or others there are numbers before the letter.
-                if (i - 1 != begin) break :key null;
-                break :key switch (bytes[begin]) {
-                    'A' => .previous,
-                    'B' => .next,
-                    'C' => .forward,
-                    'D' => .back,
-                    else => null,
-                };
+/// The first order from `at` on, which then is after it.
+fn parse(bytes: []const u8, at: *usize, searching: bool) ?Order {
+    while (at.* < bytes.len) {
+        const b = bytes[at.*];
+        at.* += 1;
+        if (b == 0x1b) {
+            if (at.* == bytes.len or bytes[at.*] == 0x1b) return if (searching) .cancel else .{ .key = .quit };
+            const arrow = escape(bytes, at) orelse continue;
+            return switch (arrow) {
+                'A' => if (searching) .up else .{ .key = .previous },
+                'B' => if (searching) .down else .{ .key = .next },
+                'C' => .{ .key = .forward },
+                'D' => .{ .key = .back },
+                else => continue,
+            };
+        }
+        if (b == 3) return .{ .key = .quit }; // Ctrl+C
+        if (!searching) return .{ .key = keyOf(b) orelse continue };
+        switch (b) {
+            '\r', '\n' => return .play,
+            0x7f, 0x08 => return .erase,
+            0...0x07, 0x09, 0x0b, 0x0c, 0x0e...0x1a, 0x1c...0x1f => {},
+            else => {
+                const n = std.unicode.utf8ByteSequenceLength(b) catch continue;
+                const begin = at.* - 1;
+                if (begin + n > bytes.len) continue;
+                at.* = begin + n;
+                return .{ .letter = std.unicode.utf8Decode(bytes[begin..][0..n]) catch continue };
             },
-            else => |b| {
-                i += 1;
-                break :key switch (b) {
-                    ' ' => .toggle,
-                    'h' => .back,
-                    'l' => .forward,
-                    'j' => .next,
-                    'k' => .previous,
-                    '+', '=' => .louder,
-                    '-' => .softer,
-                    'm' => .mute,
-                    's' => .shuffle,
-                    'r' => .repeat,
-                    'q', 3 => .quit, // 3 is Ctrl+C
-                    else => null,
-                };
-            },
-        };
-        if (key) |k| {
-            out[n] = k;
-            n += 1;
         }
     }
-    return out[0..n];
+    return null;
+}
+
+/// After an Esc: the letter of an arrow, or null for anything else.
+fn escape(bytes: []const u8, at: *usize) ?u8 {
+    const kind = bytes[at.*];
+    at.* += 1;
+    if (kind != '[' and kind != 'O') return null; // Alt and a key
+    const begin = at.*;
+    while (at.* < bytes.len and (bytes[at.*] < 0x40 or bytes[at.*] > 0x7e)) at.* += 1;
+    if (at.* == bytes.len) return null;
+    at.* += 1;
+    // With Ctrl, Shift or others there are numbers before the letter.
+    return if (at.* - 1 == begin) bytes[begin] else null;
+}
+
+fn keyOf(b: u8) ?Key {
+    return switch (b) {
+        ' ' => .toggle,
+        'h' => .back,
+        'l' => .forward,
+        'j' => .next,
+        'k' => .previous,
+        '+', '=' => .louder,
+        '-' => .softer,
+        'm' => .mute,
+        's' => .shuffle,
+        'r' => .repeat,
+        '/' => .search,
+        'q' => .quit,
+        else => null,
+    };
 }
 
 const Pen = struct {
@@ -220,7 +279,8 @@ pub fn time(buffer: *[24]u8, seconds: f64) []const u8 {
     return result catch unreachable;
 }
 
-const hints = "space play  h/l seek  j/k track  +/- volume  m mute  s shuffle  r repeat  q quit";
+const hints_searching = "enter play  ↓/↑ choose  esc back";
+const hints = "space play  h/l seek  j/k track  +/- volume  / search  s shuffle  r repeat  q quit";
 
 fn render(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: View, cols: usize, rows: usize) !void {
     const pen: Pen = .{ .gpa = gpa, .out = out, .cols = cols };
@@ -322,6 +382,18 @@ fn state(pen: Pen, v: View, row: usize, x: usize, width: usize) !void {
         try pen.print("{s}", .{s});
         right -|= 2;
     }
+    if (v.search) |search| {
+        try pen.at(row, x, accent);
+        try pen.print("/", .{});
+        const used = 1 + try pen.text(search.text(), right -| 14);
+        var count: [32]u8 = undefined;
+        const found = std.fmt.bufPrint(&count, "_  {d} found", .{search.hits.items.len}) catch unreachable;
+        if (used + found.len <= right) {
+            try pen.at(row, x + used, dim);
+            try pen.print("{s}", .{found});
+        }
+        return;
+    }
     const wrong = v.message.len > 0;
     try pen.at(row, x, if (wrong or v.playing) accent else dim);
     _ = try pen.text(if (wrong) v.message else v.status, right);
@@ -335,38 +407,90 @@ fn queue(pen: Pen, v: View, top: usize, rows: usize, x: usize, width: usize) !vo
         end -= 2;
         try pen.rule(end, "├", "┤");
         try pen.at(end + 1, x, dim);
-        try pen.print(hints, .{});
+        try pen.print("{s}", .{if (v.search == null) hints else hints_searching});
     }
     const room = end - top - 1;
-    // What plays is in the middle, except at the ends.
-    const first = @min(v.at -| room / 2, v.order.len -| room);
+    // What matters is in the middle, except at the ends.
+    const first = @min(v.focus() -| room / 2, v.rows() -| room);
     const digits = std.fmt.count("{d}", .{v.order.len});
-    for (v.order[first..], first.., 0..) |track, place, i| {
-        if (i == room) break;
+    const left = x + digits + 2;
+    // The time at the right, and who it is by before that.
+    const all = width -| (digits + 2);
+    const roomy = all >= 36;
+    const long = if (roomy) (all - 9) * 3 / 5 else all;
+    for (first..@min(v.rows(), first + room), top + 1..) |index, row| {
+        const place = v.place(index);
+        const song = v.song(place);
         const now = place == v.at;
-        try pen.at(top + 1 + i, x, if (now) accent else dim);
+        if (v.search != null and index == v.focus()) {
+            try pen.at(row, x, white);
+            try pen.print("\x1b[48;2;{s}m", .{line});
+            try pen.repeat(" ", width);
+        }
         var buffer: [24]u8 = undefined;
         const number = std.fmt.bufPrint(&buffer, "{d}", .{place + 1}) catch unreachable;
-        try pen.repeat(" ", digits - number.len);
-        try pen.print("{s}  ", .{number});
-        if (!now) try pen.print("\x1b[38;2;{s}m", .{white});
-        _ = try pen.text(v.queue[track], width -| (digits + 2));
+        try pen.at(row, x + digits - number.len, if (now) accent else dim);
+        try pen.print("{s}", .{number});
+        try pen.at(row, left, if (now) accent else white);
+        // (Without an artist there is more room for the name.)
+        _ = try pen.text(song.title, if (roomy and song.artist.len == 0) all - 9 else long);
+        if (roomy) {
+            try pen.at(row, left + long + 2, dim);
+            _ = try pen.text(song.artist, all - 9 - long - 2);
+            if (song.seconds) |seconds| {
+                const length = time(&buffer, seconds);
+                try pen.at(row, x + width - length.len, dim);
+                try pen.print("{s}", .{length});
+            }
+        }
+        try pen.print("\x1b[48;2;{s}m", .{black});
     }
+}
+
+fn parseAll(bytes: []const u8, searching: bool, out: []Order) []Order {
+    var at: usize = 0;
+    var n: usize = 0;
+    while (parse(bytes, &at, searching)) |order| : (n += 1) out[n] = order;
+    return out[0..n];
 }
 
 test "keys" {
-    var out: [256]Key = undefined;
-    try std.testing.expectEqualSlices(Key, &.{ .toggle, .previous, .next, .quit }, parse(" \x1b[A\x1bOBxq", &out));
-    try std.testing.expectEqualSlices(Key, &.{.quit}, parse("\x1b", &out));
+    var out: [64]Order = undefined;
+    const expect = std.testing.expectEqualDeep;
+    try expect(@as([]const Order, &.{ .{ .key = .toggle }, .{ .key = .previous }, .{ .key = .next }, .{ .key = .quit } }), @as([]const Order, parseAll(" \x1b[A\x1bOBxq", false, &out)));
+    try expect(@as([]const Order, &.{.{ .key = .quit }}), @as([]const Order, parseAll("\x1b", false, &out)));
     // Nothing that is not meant: Ctrl+Right, Delete, Alt+q, and half of something.
-    try std.testing.expectEqualSlices(Key, &.{}, parse("\x1b[1;5C\x1b[3~\x1bq\x1b[", &out));
+    try expect(0, parseAll("\x1b[1;5C\x1b[3~\x1bq\x1b[", false, &out).len);
+    try expect(
+        @as([]const Order, &.{ .{ .letter = 'q' }, .{ .letter = 'é' }, .erase, .down, .{ .letter = ' ' }, .play, .cancel }),
+        @as([]const Order, parseAll("qé\x7f\x1b[B \xff\xc3\x01\r\x1b", true, &out)),
+    );
+}
+
+/// For tests: songs without files.
+pub fn sampleLibrary(arena: std.mem.Allocator, n: usize) !*Library {
+    const library = try arena.create(Library);
+    library.* = .{ .gpa = arena, .arena = .init(arena), .its = .init(arena), .io = undefined };
+    library.names = try arena.alloc(std.meta.Elem(@FieldType(Library, "names")), n);
+    library.there = try arena.alloc(bool, n);
+    @memset(library.there, false);
+    for (library.names, 0..) |*name, i| name.* = .{
+        .song = .{ .title = "two 日本", .artist = if (i % 2 == 0) "Somebody" else "", .seconds = if (i % 3 == 0) 4000 else null },
+        .words = if (i % 10 == 0) "ten" else "two",
+    };
+    return library;
 }
 
 test "any size of window" {
-    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
     _ = setlocale(0, "C.UTF-8");
     var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(gpa);
+    const library = try sampleLibrary(gpa, 30);
+    const order = try gpa.alloc(u32, 30);
+    for (order, 0..) |*o, i| o.* = @intCast(29 - i);
+    var search: Search = .{ .gpa = gpa };
     var view: View = .{
         .title = "日本語 title that is rather long",
         .artist = "Artist",
@@ -380,14 +504,21 @@ test "any size of window" {
         .muted = false,
         .shuffled = true,
         .repeat = .all,
-        .queue = &.{ "one", "two 日本", "three" },
-        .order = &.{ 2, 0, 1 },
+        .library = library,
+        .order = order,
         .at = 1,
     };
-    for (0..40) |rows| for (0..120) |cols| {
-        out.clearRetainingCapacity();
-        try render(gpa, &out, view, cols, rows);
-    };
+    for ([_][]const u8{ "", "ten", "nothing" }, 0..) |text, turn| {
+        for (text) |char| search.add(char);
+        search.look(library, order);
+        if (turn > 0) view.search = &search;
+        for (0..40) |rows| for (0..120) |cols| {
+            out.clearRetainingCapacity();
+            try render(gpa, &out, view, cols, rows);
+        };
+        if (turn == 1) try std.testing.expectEqual(3, view.rows());
+        if (turn == 2) try std.testing.expectEqual(0, view.rows());
+    }
     view.duration = null;
     view.message = "cannot play something";
     try render(gpa, &out, view, 31, 9);

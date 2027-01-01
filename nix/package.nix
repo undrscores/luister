@@ -7,6 +7,7 @@
   wayland-scanner,
   alsa-lib,
   dbus,
+  ffmpeg-headless,
   fontconfig,
   freetype,
   libpulseaudio,
@@ -47,6 +48,7 @@ stdenv.mkDerivation {
   buildInputs = [
     alsa-lib
     dbus
+    ffmpeg-headless # (PipeWire brings it too)
     fontconfig
     freetype
     libpulseaudio # PipeWire answers to this

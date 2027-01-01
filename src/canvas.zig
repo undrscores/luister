@@ -10,6 +10,8 @@ const Op = union(enum) {
     rect: struct { x: i32, y: i32, w: i32, h: i32, color: u32 },
     /// Points to the right, or to the left.
     triangle: struct { x: i32, y: i32, w: i32, h: i32, left: bool, color: u32 },
+    /// `id` is the same for the same picture.
+    image: struct { x: i32, y: i32, w: i32, h: i32, id: u64, pixels: [*]const u32 },
     /// `y` is the line that the letters stand on.
     text: struct { x: i32, y: i32, size: i32, bold: bool, color: u32, s: []const u8 },
 };
@@ -39,6 +41,12 @@ pub const Canvas = struct {
 
     pub fn triangle(self: *Canvas, x: i32, y: i32, w: i32, h: i32, left: bool, color: u32) !void {
         try self.ops.append(self.gpa, .{ .triangle = .{ .x = x, .y = y, .w = w, .h = h, .left = left, .color = color } });
+    }
+
+    /// `pixels` are as many as the size says, and have to stay until it is drawn.
+    pub fn image(self: *Canvas, x: i32, y: i32, w: i32, h: i32, id: u64, pixels: []const u32) !void {
+        std.debug.assert(pixels.len >= @as(usize, @intCast(w)) * @as(usize, @intCast(h)));
+        try self.ops.append(self.gpa, .{ .image = .{ .x = x, .y = y, .w = w, .h = h, .id = id, .pixels = pixels.ptr } });
     }
 
     /// In the middle of `h`, and at most `width` wide, with … where something is left out. Returns how wide it is.
@@ -77,7 +85,14 @@ pub const Canvas = struct {
     /// The same for what looks the same.
     pub fn hash(self: *const Canvas) u64 {
         var h = std.hash.Wyhash.init(0);
-        for (self.ops.items) |op| std.hash.autoHashStrat(&h, op, .Deep);
+        for (self.ops.items) |op| switch (op) {
+            // (Not where its pixels are.)
+            .image => |p| std.hash.autoHash(&h, .{ p.x, p.y, p.w, p.h, p.id }),
+            inline else => |what, tag| {
+                std.hash.autoHash(&h, tag);
+                std.hash.autoHashStrat(&h, what, .Deep);
+            },
+        };
         return h.final();
     }
 
@@ -87,6 +102,7 @@ pub const Canvas = struct {
         for (self.ops.items) |op| switch (op) {
             .rect => |r| target.rect(r.x, r.y, r.w, r.h, r.color),
             .triangle => |t| target.triangle(t.x, t.y, t.w, t.h, t.left, t.color),
+            .image => |p| target.image(p.x, p.y, p.w, p.h, p.pixels),
             .text => |t| {
                 var pen: f32 = @floatFromInt(t.x);
                 var chars: Chars = .{ .s = t.s };
@@ -114,6 +130,18 @@ const Target = struct {
         while (row < @min(y + h, self.h)) : (row += 1) {
             const begin: usize = @intCast(row * self.w + left);
             @memset(self.pixels[begin..][0..@intCast(right - left)], color);
+        }
+    }
+
+    fn image(self: Target, x: i32, y: i32, w: i32, h: i32, pixels: [*]const u32) void {
+        const left = @max(x, 0);
+        const right = @min(x + w, self.w);
+        if (left >= right) return;
+        const len: usize = @intCast(right - left);
+        var row = @max(y, 0);
+        while (row < @min(y + h, self.h)) : (row += 1) {
+            const from: usize = @intCast((row - y) * w + left - x);
+            @memcpy(self.pixels[@intCast(row * self.w + left)..][0..len], pixels[from..][0..len]);
         }
     }
 
@@ -312,8 +340,10 @@ test "nothing is drawn outside" {
     try canvas.rect(8, 8, 100, 100, 2);
     try canvas.triangle(-3, 6, 9, 9, true, 0xffffff);
     _ = try canvas.text(-4, 0, 10, 100, .{ .size = 14, .color = 3 }, "text 日本 \xff");
+    try canvas.image(-2, 8, 4, 4, 1, &@as([16]u32, @splat(7)));
     var pixels: [100]u32 = undefined;
     canvas.draw(&pixels, 10, 10, 0);
     try std.testing.expectEqual(1, pixels[44]);
     try std.testing.expectEqual(2, pixels[99]);
+    try std.testing.expectEqual(7, pixels[91]);
 }

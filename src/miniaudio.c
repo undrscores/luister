@@ -2,6 +2,7 @@
 #define STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
 
+#define LUISTER_ONLY_SOUND
 #define MINIAUDIO_IMPLEMENTATION
 #include "c.h"
 

@@ -6,4 +6,4 @@ Comment=Small music player
 Exec=luister --window %F
 Terminal=false
 Categories=Audio;AudioVideo;Player;
-MimeType=audio/flac;audio/x-flac;audio/mpeg;audio/wav;audio/x-wav;audio/vnd.wave;audio/ogg;audio/x-vorbis+ogg;
+MimeType=audio/flac;audio/x-flac;audio/mpeg;audio/wav;audio/x-wav;audio/vnd.wave;audio/ogg;audio/x-vorbis+ogg;audio/mp4;audio/opus;audio/x-m4a;audio/x-opus+ogg;

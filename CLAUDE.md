@@ -12,8 +12,10 @@ a toolkit. Keep it simple: no daemon, no needless abstractions or dependencies. 
 ## Code
 
 - `main.zig` the event loop; `player.zig` the state: keys and D-Bus both give their orders there; `audio.zig` miniaudio;
-  `playlist.zig` what plays in which order; `tags.zig` title and artist; `ui.zig` the terminal; `gui.zig` the window,
-  drawn by `canvas.zig` (the colors are those of oblong); `mpris.zig` D-Bus, with libdbus.
+  `ff.c` FFmpeg; `playlist.zig` what plays in which order; `library.zig` the songs, read by a thread of its own;
+  `search.zig`; `tags.zig` title, artist, loudness; `cover.zig`; `state.zig` what is remembered; `ui.zig` the terminal;
+  `gui.zig` the window, drawn by `canvas.zig` (the colors are those of oblong); `mpris.zig` D-Bus, with libdbus.
+- Both screens give a `ui.Order`, and show a `ui.View`. What is new goes in both.
 - `wayland.zig` comes from kijk: what is wrong there is probably wrong here too. `Gui` must not move: Wayland keeps
   pointers to it.
 - The window draws only when its list of shapes and texts is different, and the screen asks for a frame.
@@ -24,6 +26,10 @@ a toolkit. Keep it simple: no daemon, no needless abstractions or dependencies. 
   `closeEngine` in `audio.zig`.
 - While a file plays, only the thread of the sound may touch its decoder. Asking miniaudio for the length of an .ogg
   moves in the file: `audio.zig` does that once, before it plays.
+- No gap: `Tape` in `audio.zig` goes on in the next file within one read. The player opens that some seconds before, and
+  hears afterwards that it happened (`wentOn`). Whatever changes the order has to call `unprepare`.
+- FFmpeg only gets kinds of files that hold music (`format_whitelist`), and only plays what miniaudio cannot.
+- The window owns the bus name `io.github.undrscores.luister`; a second one gives its files to that and ends.
 - Text from files goes through `tags.clean` before it is shown or sent: it may hold orders for the terminal, and libdbus
   stops the program for text that is not UTF-8.
 - Nothing runs while nothing plays: no timers, and the device stops.

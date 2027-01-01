@@ -3,11 +3,15 @@
 const std = @import("std");
 const Io = std.Io;
 const Audio = @import("audio.zig").Audio;
+const Cover = @import("cover.zig").Cover;
+const cover = @import("cover.zig");
 const playlist = @import("playlist.zig");
 const tags = @import("tags.zig");
 
 /// How far a key goes, in seconds.
 const step = 5;
+/// So long before the end the next file is opened, in seconds.
+const early = 8;
 
 pub const Status = enum { playing, paused, stopped };
 
@@ -21,6 +25,12 @@ pub const Player = struct {
     muted: bool = false,
     /// Of the file that is loaded.
     about: tags.Tags = .{},
+    cover: Cover = .{},
+    /// Where pictures are put for other programs.
+    share: ?[]const u8 = null,
+    /// The track that is ready to come after this one, and for which `serial` that was tried.
+    ahead: ?u32 = null,
+    tried: u32 = 0,
     memory: std.heap.ArenaAllocator,
     message: []const u8 = "",
     message_memory: [256]u8 = undefined,
@@ -62,14 +72,10 @@ pub const Player = struct {
     }
 
     fn load(self: *Player, drain: bool) bool {
-        const track = self.list.current();
-        self.serial +%= 1;
-        _ = self.memory.reset(.retain_capacity);
-        const arena = self.memory.allocator();
-        self.about = tags.read(arena, self.io, track.path);
-        if (self.about.title.len == 0) self.about.title = tags.clean(arena, track.stem()) catch "";
+        self.describe();
         self.loaded = true;
-        self.audio.load(self.io, track.path, drain) catch |e| switch (e) {
+        self.ahead = null;
+        self.audio.load(self.io, self.list.current().path, self.gain(), drain) catch |e| switch (e) {
             error.NoDevice => self.silent(0), // No reason to skip it.
             error.NotFound => {
                 self.loaded = false;
@@ -81,6 +87,59 @@ pub const Player = struct {
             },
         };
         return self.loaded;
+    }
+
+    /// Finds out about the track that the list is at.
+    fn describe(self: *Player) void {
+        const track = self.list.current();
+        self.serial +%= 1;
+        _ = self.memory.reset(.retain_capacity);
+        const arena = self.memory.allocator();
+        self.about = tags.read(arena, track.path, true);
+        if (self.about.title.len == 0) self.about.title = tags.clean(arena, track.stem()) catch "";
+        self.cover = cover.find(arena, self.io, track.path, self.about.picture, self.share);
+    }
+
+    fn gain(self: *const Player) f32 {
+        return self.about.gain.factor(self.list.shuffled);
+    }
+
+    /// Opens what comes next, so that there is nothing between them.
+    fn prepare(self: *Player) void {
+        if (self.ahead != null or self.tried == self.serial or self.place != null) return;
+        const all = self.audio.duration() orelse return;
+        if (all - self.position() > early) return;
+        self.tried = self.serial;
+        const track = self.list.upcoming() orelse return;
+        var arena: std.heap.ArenaAllocator = .init(self.memory.child_allocator);
+        defer arena.deinit();
+        const path = self.list.tracks[track].path;
+        const how = tags.read(arena.allocator(), path, false).gain.factor(self.list.shuffled);
+        if (self.audio.prepare(path, how)) self.ahead = track;
+    }
+
+    /// The order is another one now.
+    fn unprepare(self: *Player) void {
+        // (If it is too late for that, `tick` notices.)
+        if (self.ahead == null or !self.audio.unprepare()) return;
+        self.ahead = null;
+        self.tried = self.serial -% 1;
+    }
+
+    /// Another list takes the place of this one. What was of the old one is not needed any more after this.
+    pub fn open(self: *Player, list: playlist.Playlist) void {
+        self.list = list;
+        self.start(true, .playing, false);
+    }
+
+    pub fn setShuffled(self: *Player, on: bool) void {
+        self.list.setShuffled(on);
+        self.unprepare();
+    }
+
+    pub fn setRepeat(self: *Player, to: playlist.Repeat) void {
+        self.list.repeat = to;
+        self.unprepare();
     }
 
     fn silent(self: *Player, place: f64) void {
@@ -103,7 +162,8 @@ pub const Player = struct {
         const place = self.position();
         self.audio.reset();
         self.place = null;
-        if (self.audio.load(self.io, self.list.current().path, false)) {
+        self.ahead = null;
+        if (self.audio.load(self.io, self.list.current().path, self.gain(), false)) {
             self.audio.seek(place);
             if (self.audio.play()) return else |_| {}
         } else |_| {}
@@ -209,7 +269,14 @@ pub const Player = struct {
             self.audio.pause();
             self.stop_at = null;
         };
+        if (self.audio.wentOn()) if (self.ahead) |track| {
+            self.ahead = null;
+            self.list.goTo(track);
+            self.message = "";
+            self.describe();
+        };
         if (self.status != .playing) return;
+        self.prepare();
         if (self.audio.atEnd()) {
             self.ended(true);
         } else if (self.audio.lost(self.now())) self.reconnect();

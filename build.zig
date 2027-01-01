@@ -7,10 +7,14 @@ const protocols = [_]struct { []const u8, []const u8 }{
     .{ "fractional-scale-v1", "staging/fractional-scale/fractional-scale-v1.xml" },
     .{ "cursor-shape-v1", "staging/cursor-shape/cursor-shape-v1.xml" },
     .{ "tablet-v2", "stable/tablet/tablet-v2.xml" }, // (cursor-shape refers to it)
+    .{ "xdg-activation-v1", "staging/xdg-activation/xdg-activation-v1.xml" },
     .{ "xdg-decoration-unstable-v1", "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" },
 };
 
-const libraries = [_][]const u8{ "dbus-1", "wayland-client", "xkbcommon", "fontconfig", "freetype2" };
+const libraries = [_][]const u8{
+    "dbus-1",      "wayland-client", "xkbcommon", "fontconfig",    "freetype2",
+    "libavformat", "libavcodec",     "libavutil", "libswresample", "libswscale",
+};
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -45,6 +49,7 @@ pub fn build(b: *std.Build) void {
         // Code of others: always fast, and without Zig's extra checks for C.
         .flags = &.{ "-O2", "-fno-sanitize=undefined" },
     });
+    module.addCSourceFile(.{ .file = b.path("src/ff.c"), .flags = &.{"-O2"} });
     module.linkSystemLibrary("libpulse", .{});
     module.linkSystemLibrary("alsa", .{});
     for (libraries) |name| module.linkSystemLibrary(name, .{});

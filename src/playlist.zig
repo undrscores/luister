@@ -51,6 +51,18 @@ pub const Playlist = struct {
         return self.at > 0 or self.repeat == .all;
     }
 
+    /// The track that comes after this one, if that is known already.
+    pub fn upcoming(self: *const Playlist) ?u32 {
+        if (self.repeat == .one) return self.order[self.at];
+        if (self.at + 1 < self.order.len) return self.order[self.at + 1];
+        if (self.repeat != .all or (self.shuffled and self.order.len > 1)) return null;
+        return self.order[0];
+    }
+
+    pub fn goTo(self: *Playlist, track: u32) void {
+        self.at = std.mem.findScalar(u32, self.order, track) orelse self.at;
+    }
+
     /// Goes to the next one; false if there is none.
     pub fn next(self: *Playlist) bool {
         if (!self.hasNext()) return false;
@@ -91,7 +103,14 @@ pub const Playlist = struct {
     }
 };
 
-pub const Found = struct { tracks: []const Track, first: usize };
+pub const Found = struct {
+    tracks: []const Track,
+    first: usize,
+    /// One file was asked for: that comes first, also with shuffle.
+    one: bool,
+    /// What was asked for, absolute.
+    paths: []const [:0]const u8,
+};
 
 /// One file: it and the others in its folder. One folder: all in it, and in the folders in that. More than one of them:
 /// those.
@@ -99,14 +118,18 @@ pub fn find(arena: Allocator, io: Io, args: []const [:0]const u8) !Found {
     const cwd = try Io.Dir.cwd().realPathFileAlloc(io, ".", arena);
     var tracks: std.ArrayList(Track) = .empty;
     var first: usize = 0;
-    for (args) |arg| {
+    var one = false;
+    const paths = try arena.alloc([:0]const u8, args.len);
+    for (args, paths) |arg, *path_out| {
         const path = try std.fs.path.resolve(arena, &.{ cwd, arg });
+        path_out.* = try arena.dupeSentinel(u8, path, 0);
         const stat = try Io.Dir.cwd().statFile(io, path, .{});
         if (stat.kind == .directory) {
             try scan(arena, io, path, true, &tracks);
         } else if (args.len > 1) {
             try add(arena, &tracks, path, folder(path));
         } else {
+            one = true;
             scan(arena, io, std.fs.path.dirname(path) orelse "/", false, &tracks) catch |e| switch (e) {
                 error.OutOfMemory => return e,
                 // The file itself can be played all the same.
@@ -121,7 +144,7 @@ pub fn find(arena: Allocator, io: Io, args: []const [:0]const u8) !Found {
             };
         }
     }
-    return .{ .tracks = tracks.items, .first = first };
+    return .{ .tracks = tracks.items, .first = first, .one = one, .paths = paths };
 }
 
 /// How long the part of the path before the name is.
@@ -189,7 +212,7 @@ test "folder for music" {
 
 pub fn isAudio(name: []const u8) bool {
     const extension = std.fs.path.extension(name);
-    for ([_][]const u8{ ".flac", ".mp3", ".wav", ".ogg", ".oga" }) |e| {
+    for ([_][]const u8{ ".flac", ".mp3", ".wav", ".ogg", ".oga", ".opus", ".m4a", ".m4b" }) |e| {
         if (std.ascii.eqlIgnoreCase(extension, e)) return true;
     }
     return false;
@@ -291,4 +314,25 @@ test "shuffle plays everything once, and goes back" {
     list.setShuffled(false);
     try t.expectEqual(now, list.at);
     try t.expectEqual(now, list.order[list.at]);
+}
+
+test "what comes next is what is said" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var list = try testList(arena.allocator(), 3, 0);
+    for ([_]bool{ false, true }) |shuffled| {
+        list.setShuffled(shuffled);
+        for ([_]Repeat{ .off, .all }) |repeat| {
+            list.repeat = repeat;
+            for (0..7) |_| {
+                const said = list.upcoming();
+                if (!list.next()) try std.testing.expectEqual(null, said) else if (said) |track| {
+                    try std.testing.expectEqual(track, list.order[list.at]);
+                }
+            }
+        }
+    }
+    list.goTo(2);
+    list.repeat = .one;
+    try std.testing.expectEqual(2, list.upcoming());
 }

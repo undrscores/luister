@@ -6,6 +6,7 @@ const Canvas = @import("canvas.zig").Canvas;
 const Style = @import("canvas.zig").Style;
 const ui = @import("ui.zig");
 const wayland = @import("wayland.zig");
+const Search = @import("search.zig").Search;
 const View = ui.View;
 
 // Those of oblong.
@@ -18,15 +19,12 @@ const line = 0x2b2b2b;
 // In pixels of a monitor at 100%.
 const margin = 16;
 const row_height = 28;
+/// The height of what is above the list.
+const head = 154;
+/// Pictures are kept in this size, and made smaller from that.
+const cover_box = 512;
 
-pub const Order = union(enum) {
-    key: ui.Key,
-    /// In seconds.
-    seek: f64,
-    volume: i32,
-    /// A place in the list.
-    song: usize,
-};
+pub const Order = ui.Order;
 
 const What = union(enum) { key: ui.Key, seek, volume, scroll, song: usize };
 
@@ -62,6 +60,11 @@ pub const Gui = struct {
     page: Page,
     /// What is on the screen.
     shown: ?u64 = null,
+    /// The cover, as it was made from the file with this `id`.
+    picture: ?[*]u32 = null,
+    picture_w: c_int = 0,
+    picture_h: c_int = 0,
+    picture_id: u64 = 0,
     title: [256]u8 = undefined,
     title_len: usize = 0,
 
@@ -69,12 +72,13 @@ pub const Gui = struct {
     pub fn init(self: *Gui, gpa: std.mem.Allocator) !void {
         self.* = .{ .page = .{ .canvas = .init(gpa) } };
         errdefer self.page.deinit();
-        try self.window.init(560, 640);
+        try self.window.init(640, 640);
     }
 
     pub fn deinit(self: *Gui) void {
         self.page.deinit();
         self.window.deinit();
+        std.c.free(self.picture);
     }
 
     pub fn show(self: *Gui, view: View) !void {
@@ -84,8 +88,34 @@ pub const Gui = struct {
         else
             view.title);
         self.resize();
+        self.look(view);
         try self.page.layout(view);
         try self.draw();
+    }
+
+    /// Makes the cover as large as it has to be.
+    fn look(self: *Gui, view: View) void {
+        const page = &self.page;
+        if (self.picture_id != view.cover.id) {
+            std.c.free(self.picture);
+            self.picture = null;
+            self.picture_id = view.cover.id;
+            const bytes = view.cover.bytes;
+            if (bytes.len > 0) self.picture = c.luister_picture(bytes.ptr, bytes.len, cover_box, &self.picture_w, &self.picture_h);
+            page.cover = null;
+        }
+        const from = self.picture orelse return;
+        const box = page.u(head - 2 * margin);
+        if (box < 1) return;
+        const most_side = @max(self.picture_w, self.picture_h);
+        const w = @max(@divTrunc(self.picture_w * box, most_side), 1);
+        const h = @max(@divTrunc(self.picture_h * box, most_side), 1);
+        if (page.cover) |now| if (now.w == w and now.h == h) return;
+        page.cover = null;
+        // (Some more: FFmpeg writes in steps.)
+        page.pixels.resize(page.canvas.gpa, @intCast(w * h + 16)) catch return;
+        if (c.luister_scale(from, self.picture_w, self.picture_h, page.pixels.items.ptr, w, h) == 0) return;
+        page.cover = .{ .w = w, .h = h, .id = self.picture_id };
     }
 
     fn resize(self: *Gui) void {
@@ -116,8 +146,9 @@ pub const Gui = struct {
         self.shown = hash;
     }
 
-    pub fn next(self: *Gui) ?Order {
-        while (self.window.nextEvent()) |event| if (self.page.handle(event)) |order| return order;
+    /// `searching`: the keys are letters.
+    pub fn next(self: *Gui, searching: bool) ?Order {
+        while (self.window.nextEvent()) |event| if (self.page.handle(event, searching)) |order| return order;
         return null;
     }
 
@@ -131,7 +162,7 @@ pub const Gui = struct {
             var fds = [_]std.posix.pollfd{.{ .fd = self.window.fd(), .events = std.posix.POLL.IN, .revents = 0 }};
             _ = std.posix.poll(&fds, timeout) catch {};
             try self.window.finish(fds[0].revents != 0);
-            while (self.next()) |order| if (order == .key and order.key == .quit) return;
+            while (self.next(false)) |order| if (order == .key and order.key == .quit) return;
         }
     }
 };
@@ -150,8 +181,10 @@ const Page = struct {
 
     /// How far down the list is, in pixels of a monitor at 100%.
     scroll: f32 = 0,
-    /// The song that it last went to.
-    followed: ?usize = null,
+    /// The row that it last went to, and whether that was in what was found.
+    followed: ?struct { row: usize, searching: bool, rows: usize } = null,
+    cover: ?struct { w: i32, h: i32, id: u64 } = null,
+    pixels: std.ArrayList(u32) = .empty,
     // From the last layout.
     list: Box = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     songs: usize = 0,
@@ -161,9 +194,12 @@ const Page = struct {
     /// Less than a step of the wheel.
     turned: f32 = 0,
     buffers: [3][24]u8 = undefined,
+    found: [32]u8 = undefined,
     numbers: [96][24]u8 = undefined,
+    times: [96][24]u8 = undefined,
 
     fn deinit(self: *Page) void {
+        self.pixels.deinit(self.canvas.gpa);
         self.canvas.deinit();
     }
 
@@ -205,25 +241,43 @@ const Page = struct {
 
     fn layout(self: *Page, v: View) !void {
         self.begin();
-        self.songs = v.order.len;
+        self.songs = v.rows();
         self.at = v.at;
         self.duration = v.duration;
         self.volume = @floatFromInt(v.volume);
         if (self.drag) |d| if (d == .seek and (d.seek.at != v.at or v.duration == null)) {
             self.drag = null; // another song meanwhile
         };
-        const x = self.u(margin);
-        const width = self.w - 2 * x;
+        var x = self.u(margin);
+        var width = self.w - 2 * x;
         if (width <= 0) return;
-        const top = self.u(154);
+        const top = self.u(head);
         try self.queue(v, top);
 
         // (The list goes under this.)
         try self.canvas.rect(0, 0, self.w, top, black);
         try self.canvas.rect(0, top - self.thin(), self.w, self.thin(), line);
+        if (self.cover) |cover| {
+            // In the middle of a square; not if the buttons need the room.
+            const box = self.u(head - 2 * margin);
+            if (width - box - x >= self.u(440)) {
+                const left = x + @divTrunc(box - cover.w, 2);
+                const y = x + @divTrunc(box - cover.h, 2);
+                try self.canvas.image(left, y, cover.w, cover.h, cover.id, self.pixels.items);
+                width -= box + x;
+                x += box + x;
+            }
+        }
         _ = try self.canvas.text(x, self.u(12), self.u(28), width, .{ .size = @max(self.u(20), 1), .bold = true, .color = white }, v.title);
         const second = self.u(42);
-        if (v.message.len > 0) {
+        if (v.search) |search| {
+            const count = std.fmt.bufPrint(&self.found, "{d} found", .{search.hits.items.len}) catch unreachable;
+            const room = width - self.canvas.widthOf(self.style(dim), count) - self.u(24);
+            var used = try self.canvas.text(x, second, self.u(22), room, self.style(accent), "/");
+            used += try self.canvas.text(x + used, second, self.u(22), room - used, self.style(white), search.text());
+            try self.canvas.rect(x + used + self.thin(), second + self.u(4), @max(self.u(2), 1), self.u(15), accent);
+            _ = try self.canvas.text(x + used + self.u(14), second, self.u(22), width - used - self.u(14), self.style(dim), count);
+        } else if (v.message.len > 0) {
             _ = try self.canvas.text(x, second, self.u(22), width, self.style(accent), v.message);
         } else {
             var used = try self.canvas.text(x, second, self.u(22), width, self.style(dim), v.artist);
@@ -355,10 +409,12 @@ const Page = struct {
         self.list = .{ .x = 0, .y = top, .w = self.w, .h = @max(self.h - top, 0) };
         if (self.list.h == 0) return;
         const view_height = @as(f32, @floatFromInt(self.list.h)) / self.scale;
-        if (self.followed != v.at) {
-            const y = @as(f32, @floatFromInt(v.at)) * row_height;
+        const focus: @typeInfo(@TypeOf(self.followed)).optional.child =
+            .{ .row = v.focus(), .searching = v.search != null, .rows = if (v.search != null) v.rows() else 0 };
+        if (!std.meta.eql(self.followed, focus)) {
+            const y = @as(f32, @floatFromInt(focus.row)) * row_height;
             if (y < self.scroll or y + row_height > self.scroll + view_height) self.scroll = y - (view_height - row_height) / 2;
-            self.followed = v.at;
+            self.followed = focus;
         }
         self.scroll = std.math.clamp(self.scroll, 0, self.most());
 
@@ -378,20 +434,36 @@ const Page = struct {
         var digits: [24]u8 = undefined;
         const last = std.fmt.bufPrint(&digits, "{d}", .{v.order.len}) catch unreachable;
         const column = self.canvas.widthOf(self.style(dim), last);
-        for (v.order[first..], first.., 0..) |track, place, i| {
+        const name = x + column + self.u(12);
+        const wide = self.w - side - name;
+        // The time at the right, and who it is by before that.
+        const clock = self.widest(&.{"0:00:00"});
+        const roomy = wide >= self.u(300);
+        const rest = if (roomy) wide - clock - self.u(12) else wide;
+        const long = if (roomy) @divTrunc(rest * 3, 5) else rest;
+        for (first..v.rows(), 0..) |row, i| {
             if (i == self.numbers.len) break;
-            const y = top + self.u(@as(f32, @floatFromInt(place)) * row_height - self.scroll);
-            const end = top + self.u(@as(f32, @floatFromInt(place + 1)) * row_height - self.scroll);
+            const y = top + self.u(@as(f32, @floatFromInt(row)) * row_height - self.scroll);
+            const end = top + self.u(@as(f32, @floatFromInt(row + 1)) * row_height - self.scroll);
             if (y >= self.h) break;
+            const place = v.place(row);
+            const song = v.song(place);
             const box: Box = .{ .x = 0, .y = @max(y, top), .w = self.w - (if (self.most() > 0) self.u(14) else 0), .h = end - @max(y, top) };
             self.target(box, .{ .song = place });
-            if (self.hot(box)) try self.canvas.rect(0, y, box.w, end - y, line);
+            const chosen = v.search != null and row == v.focus();
+            if (chosen or self.hot(box)) try self.canvas.rect(0, y, box.w, end - y, line);
             const now = place == v.at;
             const number = std.fmt.bufPrint(&self.numbers[i], "{d}", .{place + 1}) catch unreachable;
             const used = self.canvas.widthOf(self.style(dim), number);
             _ = try self.canvas.text(x + column - used, y, end - y, column, self.style(if (now) accent else dim), number);
-            const name = x + column + self.u(12);
-            _ = try self.canvas.text(name, y, end - y, self.w - side - name, self.style(if (now) accent else white), v.queue[track]);
+            // (Without an artist there is more room for the name.)
+            const room = if (song.artist.len == 0) rest else long - self.u(12);
+            _ = try self.canvas.text(name, y, end - y, room, self.style(if (now) accent else white), song.title);
+            if (!roomy) continue;
+            _ = try self.canvas.text(name + long, y, end - y, rest - long, self.style(dim), song.artist);
+            const length = ui.time(&self.times[i], song.seconds orelse continue);
+            const taken = self.canvas.widthOf(self.style(dim), length);
+            _ = try self.canvas.text(self.w - side - taken, y, end - y, clock, self.style(dim), length);
         }
     }
 
@@ -417,15 +489,16 @@ const Page = struct {
         return null;
     }
 
-    fn handle(self: *Page, event: wayland.Event) ?Order {
+    fn handle(self: *Page, event: wayland.Event, searching: bool) ?Order {
         switch (event) {
             .close => return .{ .key = .quit },
             .resize => {},
             .key => |k| {
+                if (searching) return typed(k.sym);
                 const key = keyOf(k.sym) orelse return null;
                 // Held down, these would only go on and off.
                 if (k.repeated) switch (key) {
-                    .toggle, .mute, .shuffle, .repeat, .quit => return null,
+                    .toggle, .mute, .shuffle, .repeat, .search, .quit => return null,
                     else => {},
                 };
                 return .{ .key = key };
@@ -519,43 +592,62 @@ fn keyOf(sym: u32) ?ui.Key {
         c.XKB_KEY_m => .mute,
         c.XKB_KEY_s => .shuffle,
         c.XKB_KEY_r => .repeat,
+        c.XKB_KEY_slash, c.XKB_KEY_KP_Divide => .search,
         c.XKB_KEY_q, c.XKB_KEY_Escape => .quit,
         else => null,
     };
 }
 
-const sample: View = .{
-    .title = "日本語 title that is rather long",
-    .artist = "Artist",
-    .album = "Album",
-    .status = "playing",
-    .playing = true,
-    .message = "",
-    .position = 50,
-    .duration = 200,
-    .volume = 50,
-    .muted = false,
-    .shuffled = true,
-    .repeat = .all,
-    .queue = &@as([100][]const u8, @splat("song")),
-    .order = &order: {
-        var order: [100]u32 = undefined;
-        for (&order, 0..) |*o, i| o.* = i;
-        const done = order;
-        break :order done;
-    },
-    .at = 50,
-};
+/// While searching.
+fn typed(sym: u32) ?Order {
+    return switch (sym) {
+        c.XKB_KEY_Escape => .cancel,
+        c.XKB_KEY_Return, c.XKB_KEY_KP_Enter => .play,
+        c.XKB_KEY_BackSpace => .erase,
+        c.XKB_KEY_Up => .up,
+        c.XKB_KEY_Down => .down,
+        else => {
+            const char = c.xkb_keysym_to_utf32(sym);
+            return if (char >= 0x20 and char != 0x7f and char < 0x110000) .{ .letter = @intCast(char) } else null;
+        },
+    };
+}
+
+/// 100 songs, of which number 51 plays.
+fn sample(arena: std.mem.Allocator) !View {
+    const order = try arena.alloc(u32, 100);
+    for (order, 0..) |*o, i| o.* = @intCast(i);
+    return .{
+        .title = "日本語 title that is rather long",
+        .artist = "Artist",
+        .album = "Album",
+        .status = "playing",
+        .playing = true,
+        .message = "",
+        .position = 50,
+        .duration = 200,
+        .volume = 50,
+        .muted = false,
+        .shuffled = true,
+        .repeat = .all,
+        .library = try ui.sampleLibrary(arena, 100),
+        .order = order,
+        .at = 50,
+    };
+}
 
 fn click(page: *Page, x: f32, y: f32) ?Order {
-    _ = page.handle(.{ .motion = .{ .x = x, .y = y } });
-    return page.handle(.{ .button = .{ .pressed = true } });
+    _ = page.handle(.{ .motion = .{ .x = x, .y = y } }, false);
+    return page.handle(.{ .button = .{ .pressed = true } }, false);
 }
 
 test "the mouse" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const view = try sample(arena.allocator());
     var page: Page = .{ .canvas = .init(std.testing.allocator), .w = 560, .h = 640 };
     defer page.deinit();
-    try page.layout(sample);
+    try page.layout(view);
     try std.testing.expectEqual(Order{ .key = .toggle }, click(&page, 70, 120));
     // The song that plays is in the middle of the list.
     try std.testing.expectEqual(Order{ .song = 50 }, click(&page, 100, 154 + 486 / 2));
@@ -563,37 +655,47 @@ test "the mouse" {
     // It seeks when the button is let go.
     const bar = page.boxOf(.seek).?;
     try std.testing.expectEqual(null, click(&page, @floatFromInt(bar.x + @divExact(bar.w, 2)), 86));
-    try std.testing.expectEqual(Order{ .seek = 100 }, page.handle(.{ .button = .{ .pressed = false } }));
+    try std.testing.expectEqual(Order{ .seek = 100 }, page.handle(.{ .button = .{ .pressed = false } }, false));
     // Not when another song began meanwhile.
     _ = click(&page, @floatFromInt(bar.x), 86);
-    var other = sample;
+    var other = view;
     other.at = 51;
     try page.layout(other);
-    try std.testing.expectEqual(null, page.handle(.{ .button = .{ .pressed = false } }));
+    try std.testing.expectEqual(null, page.handle(.{ .button = .{ .pressed = false } }, false));
 
     // The side of the list: down to its end.
     _ = click(&page, 555, 639);
-    _ = page.handle(.{ .motion = .{ .x = 555, .y = 2000 } });
+    _ = page.handle(.{ .motion = .{ .x = 555, .y = 2000 } }, false);
     try std.testing.expectEqual(page.most(), page.scroll);
-    _ = page.handle(.{ .button = .{ .pressed = false } });
+    _ = page.handle(.{ .button = .{ .pressed = false } }, false);
     try page.layout(other);
     try std.testing.expectEqual(Order{ .song = 99 }, click(&page, 100, 630));
 
     const volume = page.boxOf(.volume).?;
-    _ = page.handle(.{ .motion = .{ .x = @floatFromInt(volume.x + 1), .y = 120 } });
-    try std.testing.expectEqual(Order{ .volume = 45 }, page.handle(.{ .scroll = .{ .dy = 15, .steps = 1, .finger = false } }));
+    _ = page.handle(.{ .motion = .{ .x = @floatFromInt(volume.x + 1), .y = 120 } }, false);
+    try std.testing.expectEqual(Order{ .volume = 45 }, page.handle(.{ .scroll = .{ .dy = 15, .steps = 1, .finger = false } }, false));
 }
 
 test "any size of window" {
     var page: Page = .{ .canvas = .init(std.testing.allocator) };
     defer page.deinit();
-    var view = sample;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var view = try sample(arena.allocator());
+    var search: Search = .{ .gpa = arena.allocator() };
+    for ("ten") |char| search.add(char);
+    search.look(view.library, view.order);
+    try std.testing.expectEqual(10, search.hits.items.len);
+    try page.pixels.resize(std.testing.allocator, 400 * 400);
     for ([_]f32{ 0.3, 1, 1.25, 3 }) |scale| for (0..40) |w| for (0..40) |h| {
         page.scale = scale;
         page.w = @intCast(w * 23 + 1);
         page.h = @intCast(h * 31 + 1);
         view.duration = if (w % 2 == 0) 200 else null;
         view.at = h;
+        view.search = if (w % 3 == 0) &search else null;
+        const side = @max(page.u(122), 1);
+        page.cover = if (h % 2 == 0) .{ .w = side, .h = side, .id = 1 } else null;
         try page.layout(view);
         try page.say("there is nothing");
     };
