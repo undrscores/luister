@@ -32,10 +32,25 @@ The cover is the picture in the file, or else `cover`, `folder`, `front` or `alb
 Songs of the same sample rate follow each other without a gap. If your files have ReplayGain tags (`rsgain`, for
 example, writes them), all play as loud: an album as a whole, or with shuffle each song by itself.
 
-Other programs see what plays and can control it (MPRIS). For the bar of oblong, add `media` to it:
+Other programs see what plays and can control it (MPRIS). For the bar of oblong, add `"media"` to the `right` line that is in your
+`bar` already, and leave the rest of that line: what is not on it is not in the bar. For example:
 
 ```kdl
-bar { right "media" "volume"; }   // and what else you have there
+bar {
+    right "media" "tray" "network" "volume"
+}
+```
+
+## Colors
+
+They are those of oblong. Put others in `~/.config/luister/config` (or `programs.luister.colors` on NixOS):
+
+```
+background = #000000
+text = #d4d4d4
+dim = #737373       # what matters less
+accent = #d97757
+line = #2b2b2b
 ```
 
 ## NixOS
@@ -43,18 +58,24 @@ bar { right "media" "volume"; }   // and what else you have there
 In your `flake.nix`:
 
 ```nix
-inputs.luister.url = "github:undrscores/luister";
-inputs.luister.inputs.oblong.follows = "oblong";
-inputs.luister.inputs.nixpkgs.follows = "nixpkgs";
+inputs = {
+  # what you have there
+  luister.url = "github:undrscores/luister";
+  luister.inputs.oblong.follows = "oblong";
+  luister.inputs.nixpkgs.follows = "nixpkgs";
+};
+
+outputs = { nixpkgs, luister, ... }: {   # luister next to what you have there
 ```
 
-and in the `modules` of your system, with `luister` as an argument of `outputs`:
+and in the `modules` of your system:
 
 ```nix
 luister.nixosModules.default
 {
   programs.luister.enable = true;        # installs it, and music opens in it
   # programs.luister.defaultPlayer = false;
+  # programs.luister.colors.accent = "#d97757";
 }
 ```
 
@@ -91,6 +112,6 @@ public domain.
 
 Source: `src/main.zig` (event loop), `player.zig` (what plays, and what every order does), `audio.zig` (miniaudio),
 `ff.c` (FFmpeg: tags, pictures, Opus and M4A), `playlist.zig` (folders, shuffle, repeat), `library.zig` (what is known of
-each song), `search.zig`, `tags.zig` (title, artist, loudness), `cover.zig`, `state.zig` (what is remembered), `ui.zig`
+each song), `search.zig`, `tags.zig` (title, artist, loudness), `cover.zig`, `state.zig` (what is remembered), `theme.zig` (colors), `ui.zig`
 (terminal: screen and keys), `gui.zig` (window: what is in it, mouse and keys), `canvas.zig` (drawing, and letters with
 fontconfig and FreeType), `wayland.zig` (from kijk), `mpris.zig` (D-Bus).

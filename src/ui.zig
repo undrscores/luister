@@ -8,12 +8,7 @@ const Library = @import("library.zig").Library;
 const Repeat = @import("playlist.zig").Repeat;
 const Search = @import("search.zig").Search;
 const Song = @import("library.zig").Song;
-
-const black = "0;0;0"; // #000000
-const white = "212;212;212"; // #d4d4d4
-const dim = "115;115;115"; // #737373
-const accent = "217;119;87"; // #d97757
-const line = "43;43;43"; // #2b2b2b
+const theme = @import("theme.zig");
 
 /// What there is to show. All text is clean (see tags.zig).
 pub const View = struct {
@@ -223,8 +218,13 @@ const Pen = struct {
     }
 
     /// Both from 0.
-    fn at(self: Pen, row: usize, col: usize, color: []const u8) !void {
-        try self.print("\x1b[{d};{d}H\x1b[38;2;{s}m", .{ row + 1, col + 1, color });
+    fn at(self: Pen, row: usize, col: usize, color: u32) !void {
+        try self.print("\x1b[{d};{d}H", .{ row + 1, col + 1 });
+        try self.paint(.letters, color);
+    }
+
+    fn paint(self: Pen, what: enum(u8) { letters = 38, behind = 48 }, color: u32) !void {
+        try self.print("\x1b[{d};2;{d};{d};{d}m", .{ @backingInt(what), color >> 16 & 0xff, color >> 8 & 0xff, color & 0xff });
     }
 
     /// Returns how wide it was: at most `width`, with … where something is left out.
@@ -247,7 +247,7 @@ const Pen = struct {
 
     /// A line from one side to the other.
     fn rule(self: Pen, row: usize, left: []const u8, right: []const u8) !void {
-        try self.at(row, 0, line);
+        try self.at(row, 0, theme.line);
         try self.out.appendSlice(self.gpa, left);
         try self.repeat("─", self.cols - 2);
         try self.out.appendSlice(self.gpa, right);
@@ -285,7 +285,8 @@ const hints = "space play  h/l seek  j/k track  +/- volume  / search  s shuffle 
 fn render(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: View, cols: usize, rows: usize) !void {
     const pen: Pen = .{ .gpa = gpa, .out = out, .cols = cols };
     // The terminal shows it in one go, if it can.
-    try pen.print("\x1b[?2026h\x1b[0m\x1b[48;2;{s}m", .{black});
+    try pen.print("\x1b[?2026h\x1b[0m", .{});
+    try pen.paint(.behind, theme.background);
     for (0..rows) |row| {
         try pen.print("\x1b[{d};1H", .{row + 1});
         try pen.repeat(" ", cols);
@@ -297,7 +298,7 @@ fn render(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: View, cols: usize,
     const width = cols -| 2 * x;
     const end = if (framed) rows - 1 else rows;
     if (width > 0 and y < end) {
-        try pen.at(y, x, white);
+        try pen.at(y, x, theme.text);
         try pen.print("\x1b[1m", .{});
         _ = try pen.text(v.title, width);
         try pen.print("\x1b[22m", .{});
@@ -305,7 +306,7 @@ fn render(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: View, cols: usize,
     // Without much room: the bar comes before who it is by.
     const spare = framed and rows >= 9;
     if (framed) {
-        try pen.at(y + 1, x, dim);
+        try pen.at(y + 1, x, theme.dim);
         const used = try pen.text(v.artist, width);
         if (v.album.len > 0 and used + 4 < width) {
             if (used > 0) try pen.print(" · ", .{});
@@ -322,18 +323,18 @@ fn render(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: View, cols: usize,
 fn frame(pen: Pen, v: View, rows: usize) !void {
     try pen.rule(0, "┌", "┐");
     for (1..rows - 1) |row| {
-        try pen.at(row, 0, line);
+        try pen.at(row, 0, theme.line);
         try pen.print("│", .{});
-        try pen.at(row, pen.cols - 1, line);
+        try pen.at(row, pen.cols - 1, theme.line);
         try pen.print("│", .{});
     }
     try pen.rule(rows - 1, "└", "┘");
-    try pen.at(0, 2, accent);
+    try pen.at(0, 2, theme.accent);
     try pen.print(" luister ", .{});
     var buffer: [48]u8 = undefined;
     const count = std.fmt.bufPrint(&buffer, " {d}/{d} ", .{ v.at + 1, v.order.len }) catch unreachable;
     if (count.len + 14 < pen.cols) {
-        try pen.at(0, pen.cols - 2 - count.len, dim);
+        try pen.at(0, pen.cols - 2 - count.len, theme.dim);
         try pen.print("{s}", .{count});
     }
 }
@@ -343,17 +344,17 @@ fn bar(pen: Pen, v: View, row: usize, x: usize, width: usize) !void {
     var two: [24]u8 = undefined;
     const now = time(&one, v.position);
     const all = if (v.duration) |d| time(&two, d) else "?:??";
-    try pen.at(row, x, white);
+    try pen.at(row, x, theme.text);
     _ = try pen.text(now, width);
     if (width < now.len + all.len + 6) return;
     const long = width - now.len - all.len - 2;
     const part = if (v.duration) |d| std.math.clamp(v.position / d, 0, 1) else 0;
     const done: usize = @round(part * @as(f64, @floatFromInt(long)));
-    try pen.at(row, x + now.len + 1, accent);
+    try pen.at(row, x + now.len + 1, theme.accent);
     try pen.repeat("━", done);
-    try pen.print("\x1b[38;2;{s}m", .{line});
+    try pen.paint(.letters, theme.line);
     try pen.repeat("━", long - done);
-    try pen.at(row, x + width - all.len, dim);
+    try pen.at(row, x + width - all.len, theme.dim);
     try pen.print("{s}", .{all});
 }
 
@@ -365,10 +366,10 @@ fn state(pen: Pen, v: View, row: usize, x: usize, width: usize) !void {
         .all => "repeat all",
         .one => "repeat one",
     };
-    const parts = [_]struct { []const u8, []const u8 }{
-        .{ "shuffle", if (v.shuffled) accent else dim },
-        .{ repeat, if (v.repeat != .off) accent else dim },
-        .{ volume, if (v.muted) accent else white },
+    const parts = [_]struct { []const u8, u32 }{
+        .{ "shuffle", if (v.shuffled) theme.accent else theme.dim },
+        .{ repeat, if (v.repeat != .off) theme.accent else theme.dim },
+        .{ volume, if (v.muted) theme.accent else theme.text },
     };
     // From the right, as far as there is room.
     var right = width;
@@ -383,19 +384,19 @@ fn state(pen: Pen, v: View, row: usize, x: usize, width: usize) !void {
         right -|= 2;
     }
     if (v.search) |search| {
-        try pen.at(row, x, accent);
+        try pen.at(row, x, theme.accent);
         try pen.print("/", .{});
         const used = 1 + try pen.text(search.text(), right -| 14);
         var count: [32]u8 = undefined;
         const found = std.fmt.bufPrint(&count, "_  {d} found", .{search.hits.items.len}) catch unreachable;
         if (used + found.len <= right) {
-            try pen.at(row, x + used, dim);
+            try pen.at(row, x + used, theme.dim);
             try pen.print("{s}", .{found});
         }
         return;
     }
     const wrong = v.message.len > 0;
-    try pen.at(row, x, if (wrong or v.playing) accent else dim);
+    try pen.at(row, x, if (wrong or v.playing) theme.accent else theme.dim);
     _ = try pen.text(if (wrong) v.message else v.status, right);
 }
 
@@ -406,7 +407,7 @@ fn queue(pen: Pen, v: View, top: usize, rows: usize, x: usize, width: usize) !vo
     if (end - top > 7 and measure(hints, 1000).width <= width) {
         end -= 2;
         try pen.rule(end, "├", "┤");
-        try pen.at(end + 1, x, dim);
+        try pen.at(end + 1, x, theme.dim);
         try pen.print("{s}", .{if (v.search == null) hints else hints_searching});
     }
     const room = end - top - 1;
@@ -423,27 +424,27 @@ fn queue(pen: Pen, v: View, top: usize, rows: usize, x: usize, width: usize) !vo
         const song = v.song(place);
         const now = place == v.at;
         if (v.search != null and index == v.focus()) {
-            try pen.at(row, x, white);
-            try pen.print("\x1b[48;2;{s}m", .{line});
+            try pen.at(row, x, theme.text);
+            try pen.paint(.behind, theme.line);
             try pen.repeat(" ", width);
         }
         var buffer: [24]u8 = undefined;
         const number = std.fmt.bufPrint(&buffer, "{d}", .{place + 1}) catch unreachable;
-        try pen.at(row, x + digits - number.len, if (now) accent else dim);
+        try pen.at(row, x + digits - number.len, if (now) theme.accent else theme.dim);
         try pen.print("{s}", .{number});
-        try pen.at(row, left, if (now) accent else white);
+        try pen.at(row, left, if (now) theme.accent else theme.text);
         // (Without an artist there is more room for the name.)
         _ = try pen.text(song.title, if (roomy and song.artist.len == 0) all - 9 else long);
         if (roomy) {
-            try pen.at(row, left + long + 2, dim);
+            try pen.at(row, left + long + 2, theme.dim);
             _ = try pen.text(song.artist, all - 9 - long - 2);
             if (song.seconds) |seconds| {
                 const length = time(&buffer, seconds);
-                try pen.at(row, x + width - length.len, dim);
+                try pen.at(row, x + width - length.len, theme.dim);
                 try pen.print("{s}", .{length});
             }
         }
-        try pen.print("\x1b[48;2;{s}m", .{black});
+        try pen.paint(.behind, theme.background);
     }
 }
 

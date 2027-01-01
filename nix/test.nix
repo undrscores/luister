@@ -35,6 +35,7 @@ testers.runNixOSTest {
       programs.oblong.recorder = null; # (Not for this: less to fetch.)
       programs.oblong.textReader = null;
       programs.luister.enable = true;
+      programs.luister.colors.accent = "#00ff00";
       services.pipewire = {
         enable = true;
         pulse.enable = true;
@@ -137,7 +138,7 @@ testers.runNixOSTest {
     machine.wait_until_succeeds(alice("pactl info"), timeout=120)
 
     # It is what opens music.
-    for kind in ["audio/flac", "audio/mpeg", "audio/x-wav", "audio/ogg", "audio/mp4", "audio/x-opus+ogg"]:
+    for kind in ["audio/flac", "audio/mpeg", "audio/x-wav", "audio/ogg", "audio/mp4", "audio/x-m4b", "audio/x-opus+ogg"]:
         machine.succeed(alice(f"xdg-mime query default {kind}") + " | grep -x luister.desktop")
     machine.succeed("cp -r ${music} /home/alice/music && chown -R alice /home/alice/music")
     machine.succeed(alice("systemd-run --user --collect xdg-open \"/home/alice/music/1 one.flac\""))

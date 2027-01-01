@@ -14,6 +14,7 @@ const cover = @import("cover.zig");
 const bus = @import("mpris.zig");
 const state = @import("state.zig");
 const tags = @import("tags.zig");
+const theme = @import("theme.zig");
 const ui = @import("ui.zig");
 
 const usage =
@@ -79,6 +80,7 @@ pub fn main(init: std.process.Init) !void {
     if (asked.len == 0 and !windowed and !on_terminal) fail("{s}", .{usage});
 
     const env = init.environ_map;
+    try theme.load(arena, io, env);
     if (windowed) {
         const cwd = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", arena);
         const all = try arena.alloc([:0]const u8, asked.len);
@@ -389,6 +391,7 @@ fn fail(comptime format: []const u8, args: anytype) noreturn {
 test {
     _ = playlist;
     _ = tags;
+    _ = theme;
     _ = ui;
     _ = @import("canvas.zig");
     _ = @import("gui.zig");

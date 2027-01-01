@@ -14,7 +14,7 @@ a toolkit. Keep it simple: no daemon, no needless abstractions or dependencies. 
 - `main.zig` the event loop; `player.zig` the state: keys and D-Bus both give their orders there; `audio.zig` miniaudio;
   `ff.c` FFmpeg; `playlist.zig` what plays in which order; `library.zig` the songs, read by a thread of its own;
   `search.zig`; `tags.zig` title, artist, loudness; `cover.zig`; `state.zig` what is remembered; `ui.zig` the terminal;
-  `gui.zig` the window, drawn by `canvas.zig` (the colors are those of oblong); `mpris.zig` D-Bus, with libdbus.
+  `gui.zig` the window, drawn by `canvas.zig` (`theme.zig` has the colors: those of oblong, or of the config); `mpris.zig` D-Bus, with libdbus.
 - Both screens give a `ui.Order`, and show a `ui.View`. What is new goes in both.
 - `wayland.zig` comes from kijk: what is wrong there is probably wrong here too. `Gui` must not move: Wayland keeps
   pointers to it.

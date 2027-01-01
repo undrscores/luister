@@ -4,17 +4,11 @@ const std = @import("std");
 const c = @import("c");
 const Canvas = @import("canvas.zig").Canvas;
 const Style = @import("canvas.zig").Style;
+const theme = @import("theme.zig");
 const ui = @import("ui.zig");
 const wayland = @import("wayland.zig");
 const Search = @import("search.zig").Search;
 const View = ui.View;
-
-// Those of oblong.
-const black = 0x000000;
-const white = 0xd4d4d4;
-const dim = 0x737373;
-const accent = 0xd97757;
-const line = 0x2b2b2b;
 
 // In pixels of a monitor at 100%.
 const margin = 16;
@@ -141,7 +135,7 @@ pub const Gui = struct {
         const hash = h.final();
         if (hash == self.shown) return;
         const buffer = try self.window.acquireBuffer() orelse return;
-        self.page.canvas.draw(buffer.pixels, buffer.width, buffer.height, black);
+        self.page.canvas.draw(buffer.pixels, buffer.width, buffer.height, theme.background);
         self.window.present(buffer);
         self.shown = hash;
     }
@@ -235,8 +229,8 @@ const Page = struct {
         self.begin();
         const width = self.w - 2 * self.u(margin);
         const s = std.mem.trim(u8, text, " \n");
-        const used = @min(self.canvas.widthOf(self.style(dim), s), width);
-        _ = try self.canvas.text(@divTrunc(self.w - used, 2), 0, self.h, width, self.style(dim), s);
+        const used = @min(self.canvas.widthOf(self.style(theme.dim), s), width);
+        _ = try self.canvas.text(@divTrunc(self.w - used, 2), 0, self.h, width, self.style(theme.dim), s);
     }
 
     fn layout(self: *Page, v: View) !void {
@@ -255,8 +249,8 @@ const Page = struct {
         try self.queue(v, top);
 
         // (The list goes under this.)
-        try self.canvas.rect(0, 0, self.w, top, black);
-        try self.canvas.rect(0, top - self.thin(), self.w, self.thin(), line);
+        try self.canvas.rect(0, 0, self.w, top, theme.background);
+        try self.canvas.rect(0, top - self.thin(), self.w, self.thin(), theme.line);
         if (self.cover) |cover| {
             // In the middle of a square; not if the buttons need the room.
             const box = self.u(head - 2 * margin);
@@ -268,22 +262,22 @@ const Page = struct {
                 x += box + x;
             }
         }
-        _ = try self.canvas.text(x, self.u(12), self.u(28), width, .{ .size = @max(self.u(20), 1), .bold = true, .color = white }, v.title);
+        _ = try self.canvas.text(x, self.u(12), self.u(28), width, .{ .size = @max(self.u(20), 1), .bold = true, .color = theme.text }, v.title);
         const second = self.u(42);
         if (v.search) |search| {
             const count = std.fmt.bufPrint(&self.found, "{d} found", .{search.hits.items.len}) catch unreachable;
-            const room = width - self.canvas.widthOf(self.style(dim), count) - self.u(24);
-            var used = try self.canvas.text(x, second, self.u(22), room, self.style(accent), "/");
-            used += try self.canvas.text(x + used, second, self.u(22), room - used, self.style(white), search.text());
-            try self.canvas.rect(x + used + self.thin(), second + self.u(4), @max(self.u(2), 1), self.u(15), accent);
-            _ = try self.canvas.text(x + used + self.u(14), second, self.u(22), width - used - self.u(14), self.style(dim), count);
+            const room = width - self.canvas.widthOf(self.style(theme.dim), count) - self.u(24);
+            var used = try self.canvas.text(x, second, self.u(22), room, self.style(theme.accent), "/");
+            used += try self.canvas.text(x + used, second, self.u(22), room - used, self.style(theme.text), search.text());
+            try self.canvas.rect(x + used + self.thin(), second + self.u(4), @max(self.u(2), 1), self.u(15), theme.accent);
+            _ = try self.canvas.text(x + used + self.u(14), second, self.u(22), width - used - self.u(14), self.style(theme.dim), count);
         } else if (v.message.len > 0) {
-            _ = try self.canvas.text(x, second, self.u(22), width, self.style(accent), v.message);
+            _ = try self.canvas.text(x, second, self.u(22), width, self.style(theme.accent), v.message);
         } else {
-            var used = try self.canvas.text(x, second, self.u(22), width, self.style(dim), v.artist);
+            var used = try self.canvas.text(x, second, self.u(22), width, self.style(theme.dim), v.artist);
             if (v.album.len > 0) {
-                if (used > 0) used += try self.canvas.text(x + used, second, self.u(22), width - used, self.style(dim), " · ");
-                _ = try self.canvas.text(x + used, second, self.u(22), width - used, self.style(dim), v.album);
+                if (used > 0) used += try self.canvas.text(x + used, second, self.u(22), width - used, self.style(theme.dim), " · ");
+                _ = try self.canvas.text(x + used, second, self.u(22), width - used, self.style(theme.dim), v.album);
             }
         }
         try self.progress(v, x, self.u(74), width);
@@ -295,26 +289,26 @@ const Page = struct {
         const place = if (self.drag) |d| (if (d == .seek) d.seek.part * v.duration.? else v.position) else v.position;
         const now = ui.time(&self.buffers[0], place);
         const all = if (v.duration) |d| ui.time(&self.buffers[1], d) else "?:??";
-        const now_width = self.canvas.widthOf(self.style(white), now);
-        const all_width = self.canvas.widthOf(self.style(dim), all);
+        const now_width = self.canvas.widthOf(self.style(theme.text), now);
+        const all_width = self.canvas.widthOf(self.style(theme.dim), all);
         // The same room on both sides, so that the bar stays where it is.
         const side = @max(now_width, all_width) + self.u(12);
-        _ = try self.canvas.text(x, y, h, width, self.style(white), now);
+        _ = try self.canvas.text(x, y, h, width, self.style(theme.text), now);
         if (width < 2 * side + self.u(24)) return;
-        _ = try self.canvas.text(x + width - all_width, y, h, width, self.style(dim), all);
+        _ = try self.canvas.text(x + width - all_width, y, h, width, self.style(theme.dim), all);
         const box: Box = .{ .x = x + side, .y = y, .w = width - 2 * side, .h = h };
         const held = if (self.drag) |d| d == .seek else false;
         if (v.duration) |d| {
             self.target(box, .seek);
-            try self.slider(box, std.math.clamp(place / d, 0, 1), accent, held or self.hot(box));
-        } else try self.slider(box, 0, accent, false);
+            try self.slider(box, std.math.clamp(place / d, 0, 1), theme.accent, held or self.hot(box));
+        } else try self.slider(box, 0, theme.accent, false);
     }
 
     fn slider(self: *Page, box: Box, part: f64, color: u32, lit: bool) !void {
         const thick = @max(self.u(3), 1);
         const y = box.y + @divTrunc(box.h - thick, 2);
         const done: i32 = @round(part * @as(f64, @floatFromInt(box.w)));
-        try self.canvas.rect(box.x, y, box.w, thick, line);
+        try self.canvas.rect(box.x, y, box.w, thick, theme.line);
         try self.canvas.rect(box.x, y, done, thick, color);
         const knob = @max(self.u(4), 1);
         const tall = self.u(14);
@@ -323,7 +317,7 @@ const Page = struct {
             box.y + @divTrunc(box.h - tall, 2),
             knob,
             tall,
-            if (lit) white else color,
+            if (lit) theme.text else color,
         );
     }
 
@@ -334,8 +328,8 @@ const Page = struct {
             const box: Box = .{ .x = x + @as(i32, @intCast(i)) * (size + gap), .y = y, .w = size, .h = size };
             self.target(box, .{ .key = key });
             const t = self.thin();
-            try self.canvas.rect(box.x, box.y, size, size, line);
-            if (!self.hot(box)) try self.canvas.rect(box.x + t, box.y + t, size - 2 * t, size - 2 * t, black);
+            try self.canvas.rect(box.x, box.y, size, size, theme.line);
+            if (!self.hot(box)) try self.canvas.rect(box.x + t, box.y + t, size - 2 * t, size - 2 * t, theme.background);
             try self.icon(box, key, v.playing);
         }
 
@@ -347,14 +341,14 @@ const Page = struct {
         if (right - room < least) return;
         const label: Box = .{ .x = right - room, .y = y, .w = room, .h = size };
         self.target(label, .{ .key = .mute });
-        const wide = self.canvas.widthOf(self.style(white), percent);
-        _ = try self.canvas.text(right - wide, y, size, room, self.style(if (v.muted) accent else if (self.hot(label)) white else dim), percent);
+        const wide = self.canvas.widthOf(self.style(theme.text), percent);
+        _ = try self.canvas.text(right - wide, y, size, room, self.style(if (v.muted) theme.accent else if (self.hot(label)) theme.text else theme.dim), percent);
         right = label.x - self.u(10);
         const bar: Box = .{ .x = right - self.u(80), .y = y, .w = self.u(80), .h = size };
         if (bar.x < least) return;
         self.target(bar, .volume);
         const held = if (self.drag) |d| d == .volume else false;
-        try self.slider(bar, if (v.muted) 0 else @as(f64, @floatFromInt(v.volume)) / 100, dim, held or self.hot(bar));
+        try self.slider(bar, if (v.muted) 0 else @as(f64, @floatFromInt(v.volume)) / 100, theme.dim, held or self.hot(bar));
         right = bar.x - self.u(18);
 
         const repeats = [_][]const u8{ "repeat off", "repeat all", "repeat one" };
@@ -366,14 +360,14 @@ const Page = struct {
             const box: Box = .{ .x = right - w, .y = y, .w = w, .h = size };
             if (box.x < least) return;
             self.target(box, .{ .key = key });
-            _ = try self.canvas.text(box.x, y, size, w, self.style(if (on) accent else if (self.hot(box)) white else dim), text);
+            _ = try self.canvas.text(box.x, y, size, w, self.style(if (on) theme.accent else if (self.hot(box)) theme.text else theme.dim), text);
             right = box.x - self.u(18);
         }
     }
 
     fn widest(self: *Page, texts: []const []const u8) i32 {
         var width: i32 = 0;
-        for (texts) |text| width = @max(width, self.canvas.widthOf(self.style(white), text));
+        for (texts) |text| width = @max(width, self.canvas.widthOf(self.style(theme.text), text));
         return width;
     }
 
@@ -384,18 +378,18 @@ const Page = struct {
         const post = @max(self.u(2), 1);
         switch (key) {
             .previous => {
-                try self.canvas.rect(x, y, post, tall, white);
-                try self.canvas.triangle(x + post, y, tall - post, tall, true, white);
+                try self.canvas.rect(x, y, post, tall, theme.text);
+                try self.canvas.triangle(x + post, y, tall - post, tall, true, theme.text);
             },
             .next => {
-                try self.canvas.triangle(x, y, tall - post, tall, false, white);
-                try self.canvas.rect(x + tall - post, y, post, tall, white);
+                try self.canvas.triangle(x, y, tall - post, tall, false, theme.text);
+                try self.canvas.rect(x + tall - post, y, post, tall, theme.text);
             },
             else => if (playing) {
                 const thick = @max(self.u(4), 1);
-                try self.canvas.rect(x, y, thick, tall, white);
-                try self.canvas.rect(x + tall - thick, y, thick, tall, white);
-            } else try self.canvas.triangle(x + self.u(1), y, tall, tall, false, white),
+                try self.canvas.rect(x, y, thick, tall, theme.text);
+                try self.canvas.rect(x + tall - thick, y, thick, tall, theme.text);
+            } else try self.canvas.triangle(x + self.u(1), y, tall, tall, false, theme.text),
         }
     }
 
@@ -425,7 +419,7 @@ const Page = struct {
             const box: Box = .{ .x = self.w - self.u(14), .y = top, .w = self.u(14), .h = self.list.h };
             self.target(box, .scroll);
             const held = if (self.drag) |d| d == .scroll else false;
-            try self.canvas.rect(self.w - self.u(9), knob.y, self.u(4), knob.h, if (held or self.hot(box)) dim else line);
+            try self.canvas.rect(self.w - self.u(9), knob.y, self.u(4), knob.h, if (held or self.hot(box)) theme.dim else theme.line);
             side = self.u(20);
         }
 
@@ -433,7 +427,7 @@ const Page = struct {
         const first: usize = @trunc(self.scroll / row_height);
         var digits: [24]u8 = undefined;
         const last = std.fmt.bufPrint(&digits, "{d}", .{v.order.len}) catch unreachable;
-        const column = self.canvas.widthOf(self.style(dim), last);
+        const column = self.canvas.widthOf(self.style(theme.dim), last);
         const name = x + column + self.u(12);
         const wide = self.w - side - name;
         // The time at the right, and who it is by before that.
@@ -451,19 +445,19 @@ const Page = struct {
             const box: Box = .{ .x = 0, .y = @max(y, top), .w = self.w - (if (self.most() > 0) self.u(14) else 0), .h = end - @max(y, top) };
             self.target(box, .{ .song = place });
             const chosen = v.search != null and row == v.focus();
-            if (chosen or self.hot(box)) try self.canvas.rect(0, y, box.w, end - y, line);
+            if (chosen or self.hot(box)) try self.canvas.rect(0, y, box.w, end - y, theme.line);
             const now = place == v.at;
             const number = std.fmt.bufPrint(&self.numbers[i], "{d}", .{place + 1}) catch unreachable;
-            const used = self.canvas.widthOf(self.style(dim), number);
-            _ = try self.canvas.text(x + column - used, y, end - y, column, self.style(if (now) accent else dim), number);
+            const used = self.canvas.widthOf(self.style(theme.dim), number);
+            _ = try self.canvas.text(x + column - used, y, end - y, column, self.style(if (now) theme.accent else theme.dim), number);
             // (Without an artist there is more room for the name.)
             const room = if (song.artist.len == 0) rest else long - self.u(12);
-            _ = try self.canvas.text(name, y, end - y, room, self.style(if (now) accent else white), song.title);
+            _ = try self.canvas.text(name, y, end - y, room, self.style(if (now) theme.accent else theme.text), song.title);
             if (!roomy) continue;
-            _ = try self.canvas.text(name + long, y, end - y, rest - long, self.style(dim), song.artist);
+            _ = try self.canvas.text(name + long, y, end - y, rest - long, self.style(theme.dim), song.artist);
             const length = ui.time(&self.times[i], song.seconds orelse continue);
-            const taken = self.canvas.widthOf(self.style(dim), length);
-            _ = try self.canvas.text(self.w - side - taken, y, end - y, clock, self.style(dim), length);
+            const taken = self.canvas.widthOf(self.style(theme.dim), length);
+            _ = try self.canvas.text(self.w - side - taken, y, end - y, clock, self.style(theme.dim), length);
         }
     }
 

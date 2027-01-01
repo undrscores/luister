@@ -7,6 +7,7 @@ The first version: FLAC, MP3, WAV, Ogg Vorbis, Opus and M4A in the terminal or i
 - Folders, shuffle, repeat, and search.
 - Titles, artists, lengths and covers. No gap between songs, and all as loud (ReplayGain).
 - One window: what is opened while it is there, plays in it. It remembers where you were.
+- Colors in the config.
 - Control by other programs (MPRIS). A Nix package and a NixOS module.
 
 ### Known limits
