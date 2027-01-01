@@ -18,6 +18,8 @@ a toolkit. Keep it simple: no daemon, no needless abstractions or dependencies. 
 - The device runs at the sample rate of the file: miniaudio is bad at changing it, PipeWire good.
 - miniaudio does not notice when PipeWire is gone, and hangs when a device is closed that was not stopped: see `lost` and
   `closeEngine` in `audio.zig`.
+- While a file plays, only the thread of the sound may touch its decoder. Asking miniaudio for the length of an .ogg
+  moves in the file: `audio.zig` does that once, before it plays.
 - Text from files goes through `tags.clean` before it is shown or sent: it may hold orders for the terminal, and libdbus
   stops the program for text that is not UTF-8.
 - Nothing runs while nothing plays: no timers, and the device stops.

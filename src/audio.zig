@@ -12,6 +12,8 @@ pub const Audio = struct {
     sound: c.ma_sound,
     has_engine: bool,
     has_sound: bool,
+    /// Of the file, in seconds; null if it does not say.
+    length: ?f64 = null,
     /// Sound goes to the device.
     running: bool,
     /// From 0 to 1, as the ear hears it.
@@ -81,6 +83,11 @@ pub const Audio = struct {
         }
         self.has_sound = true;
         _ = c.ma_sound_set_end_callback(&self.sound, onEnd, self);
+        // Only now, while nothing reads the file: for .ogg miniaudio goes to its end and back to find this. While it
+        // plays, the thread of the sound would read there, and take it for the end.
+        var frames: u64 = 0;
+        const known = c.ma_sound_get_length_in_pcm_frames(&self.sound, &frames) == c.MA_SUCCESS and frames > 0;
+        self.length = if (known) self.toSeconds(frames) else null;
     }
 
     fn closeSound(self: *Audio) void {
@@ -141,10 +148,8 @@ pub const Audio = struct {
     }
 
     /// In seconds, or null if the file does not say.
-    pub fn duration(self: *Audio) ?f64 {
-        var frames: u64 = 0;
-        if (!self.has_sound or c.ma_sound_get_length_in_pcm_frames(&self.sound, &frames) != c.MA_SUCCESS) return null;
-        return if (frames == 0) null else self.toSeconds(frames);
+    pub fn duration(self: *const Audio) ?f64 {
+        return if (self.has_sound) self.length else null;
     }
 
     pub fn seek(self: *Audio, to: f64) void {

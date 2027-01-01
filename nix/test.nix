@@ -111,8 +111,6 @@ testers.runNixOSTest {
     windows = alice("uwc msg state") + """ | jq -e '[.. | objects | select(.app_id? == "foot")] | length == """
     machine.wait_until_succeeds(windows + "1'", timeout=60)
     machine.wait_until_succeeds(alice("pactl list sink-inputs") + " | grep -q 44100Hz", timeout=60)
-    machine.sleep(2)
-    machine.screenshot("playing")
 
     # The bar gives orders, and so do keys.
     machine.succeed(alice("oblong media toggle"))
@@ -125,6 +123,17 @@ testers.runNixOSTest {
     bar("3 plain")
     press("j")
     bar("Somebody - Third Song")
+    # And it goes on: an .ogg once stopped at its begin, now and then.
+    for _ in range(4):
+        machine.sleep(4)
+        status("Playing")
+        press("k")
+        bar("3 plain")
+        press("j")
+        bar("Somebody - Third Song")
+    machine.sleep(4)
+    status("Playing")
+    machine.screenshot("playing")
     press("spc")
     status("Paused")
 
